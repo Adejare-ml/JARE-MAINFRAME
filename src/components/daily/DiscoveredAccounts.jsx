@@ -5,7 +5,7 @@ import { toast } from '../../lib/toast'
 import { toDateOnly } from '../../lib/queries'
 import { isMissingFunctionError } from '../../lib/corrections'
 import { useRealtimeRefresh } from '../../hooks/useRealtimeRefresh'
-import { awaitingDecision, describeDiscovered, suggestWalletType, DISCOVERY_URL } from '../../lib/discovery'
+import { awaitingDecision, describeDiscovered, suggestWalletType, snoozeUntil, DISCOVERY_URL } from '../../lib/discovery'
 import Panel from '../ui/Panel'
 import Button from '../ui/Button'
 import { controlClasses } from '../ui/Field'
@@ -27,6 +27,8 @@ const TYPES = ['bank', 'mobile', 'savings', 'investment', 'cash']
  */
 export default function DiscoveredAccounts({ compact = false }) {
   const available = hasColumn('discovered_accounts.status')
+  // "Later" (055): a week's snooze the owner sets; behind 055 the button is absent.
+  const canSnooze = hasColumn('discovered_accounts.snooze_until')
   const [rows, setRows] = useState([])
   const [busy, setBusy] = useState(null)
   const [choosing, setChoosing] = useState(null) // id being tracked, with name/type inputs
@@ -38,11 +40,11 @@ export default function DiscoveredAccounts({ compact = false }) {
     if (!available) return
     const { data, error } = await supabase
       .from('discovered_accounts')
-      .select('id, slug, sender, label, status, last_balance, last_seen_on, first_seen_at, times_seen')
+      .select(`id, slug, sender, label, status, last_balance, last_seen_on, first_seen_at, times_seen${canSnooze ? ', snooze_until' : ''}`)
       .eq('status', 'new')
       .order('first_seen_at', { ascending: true })
     if (!error) setRows(data || [])
-  }, [available])
+  }, [available, canSnooze])
 
   useEffect(() => {
     load()
@@ -50,7 +52,8 @@ export default function DiscoveredAccounts({ compact = false }) {
   useRealtimeRefresh(['discovered_accounts'], load, { channelPrefix: 'discovered', enabled: available })
 
   if (!available || rows.length === 0) return null
-  const pending = awaitingDecision(rows)
+  const pending = awaitingDecision(rows, today)
+  if (pending.length === 0) return null
 
   const startTrack = (row) => {
     setChoosing(row.id)
@@ -79,6 +82,21 @@ export default function DiscoveredAccounts({ compact = false }) {
     } finally {
       setBusy(null)
     }
+  }
+
+  const snooze = async (row) => {
+    setBusy(row.id)
+    const { error } = await supabase
+      .from('discovered_accounts')
+      .update({ snooze_until: snoozeUntil(today), updated_at: new Date().toISOString() })
+      .eq('id', row.id)
+    setBusy(null)
+    if (error) {
+      toast.error('Could not snooze it: ' + error.message)
+      return
+    }
+    toast.success(`Will ask about ${row.label || row.slug} again next week.`)
+    load()
   }
 
   const ignore = async (row) => {
@@ -121,6 +139,11 @@ export default function DiscoveredAccounts({ compact = false }) {
                   <Button size="sm" onClick={() => startTrack(row)} disabled={busy === row.id}>
                     Track
                   </Button>
+                  {canSnooze && (
+                    <Button size="sm" variant="secondary" onClick={() => snooze(row)} disabled={busy === row.id}>
+                      Later
+                    </Button>
+                  )}
                   <Button size="sm" variant="secondary" onClick={() => ignore(row)} disabled={busy === row.id}>
                     Ignore
                   </Button>
