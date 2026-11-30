@@ -252,6 +252,11 @@ async function callNvidia(userPrompt, systemPrompt = SYSTEM_PROMPT, maxTokens = 
         // Top-level and OpenAI-standard, which is what gpt-oss reads. Ignored
         // by models that do not reason. See NVIDIA_REASONING_EFFORT.
         reasoning_effort: NVIDIA_REASONING_EFFORT,
+        // What Nemotron 3.5 actually reads. Probed on 30 Nov 2026 with the
+        // OPay fixture: reasoning_effort 'low' alone left it thinking through
+        // all 1,500 tokens (finish_reason 'length', no JSON, 13 s); with
+        // enable_thinking false it answered correctly in 1.1 s on 150 tokens.
+        chat_template_kwargs: { enable_thinking: false },
       }),
       signal,
     }),

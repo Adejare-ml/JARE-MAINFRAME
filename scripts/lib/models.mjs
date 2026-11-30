@@ -31,7 +31,9 @@ export const OLLAMA_VISION_MODEL = () => env('OLLAMA_VISION_MODEL', 'gemma4:31b-
 // as current vision models; Gemma 4 is tried first (the same family as the
 // Ollama default, so the two can be compared). It answered 7 of 8 photos in
 // the fourth run and is now the default here and in diet-photo.
-export const NVIDIA_VISION_MODEL = () => env('NVIDIA_VISION_MODEL', 'google/gemma-4-31b-it')
+// Fifth change (30 Nov 2026): gemma-4-31b-it is gone from the catalog; the
+// default follows diet-photo to Nemotron 3.5 Super VL.
+export const NVIDIA_VISION_MODEL = () => env('NVIDIA_VISION_MODEL', 'nvidia/nemotron-3.5-super-vl-120b-a12b')
 
 /** The NVIDIA catalog's model ids that look like they read images, for the image test's report. */
 export async function nvidiaVisionModels() {
@@ -151,6 +153,7 @@ export async function askNvidia({ model = NVIDIA_VISION_MODEL(), system, user, i
           model,
           temperature: 0,
           max_tokens: 2000,
+          chat_template_kwargs: { enable_thinking: false },
           messages: [
             { role: 'system', content: system },
             { role: 'user', content: [{ type: 'text', text: user }, { type: 'image_url', image_url: { url: `data:${image.mime};base64,${image.base64}` } }] },

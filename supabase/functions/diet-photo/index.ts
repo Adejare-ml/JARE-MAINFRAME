@@ -86,6 +86,9 @@ const callNvidia: VisionCall = async ({ model, system, user, image, mime }) => {
         model,
         temperature: 0.1,
         max_tokens: 2000,
+        // Nemotron thinks by default and can spend the whole budget doing it
+        // (found on the text model, 30 Nov 2026); models without the switch ignore it.
+        chat_template_kwargs: { enable_thinking: false },
         messages: [
           {
             role: 'user',

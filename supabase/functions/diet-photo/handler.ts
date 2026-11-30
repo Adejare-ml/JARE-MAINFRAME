@@ -46,7 +46,10 @@ export const DEFAULTS = {
   // Changed from meta/llama-3.2-90b-vision-instruct after the image test of
   // 10 Nov: that model timed out or refused on 7 of 8 photos; Gemma 4 on
   // NVIDIA answered 7 of 8, within 5 to 20% of Claude's totals.
-  nvidia: 'google/gemma-4-31b-it',
+  // google/gemma-4-31b-it left NVIDIA's catalog by 27 Nov 2026 (photos
+  // timed out on it from 17 Nov); Nemotron 3.5 Super VL is the catalog's
+  // vision model now.
+  nvidia: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
   ollama: 'qwen3-vl:8b',
 }
 const PENDING_WINDOW_HOURS = 48
