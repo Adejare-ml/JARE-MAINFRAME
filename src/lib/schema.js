@@ -135,11 +135,16 @@ export const GATED_COLUMNS = {
   // A database behind 043 costs the Needs Attention line and the Settings
   // section a notice naming the file.
   'discovered_accounts.status': '043_discovered_accounts.sql',
+  // "Ask again next week" as columns rather than a date computed from
+  // first_seen_at (055): the reminder stamps asked_at, the owner sets a
+  // snooze from the card. Behind 055 both are simply not selected.
+  'discovered_accounts.asked_at': '055_discovery_followups.sql',
+  'discovered_accounts.snooze_until': '055_discovery_followups.sql',
   // Meals logged from a photo. A whole table; a database behind 042 costs
   // the Meals page and the Daily HQ food card a notice naming the file.
   'meals.items': '042_meals.sql',
   // The Diet module (048), which replaces Meals: nine tables at once, so a
-  // database behind 048 is missing them all. One key per table anyway,
+  // database behind 055 is missing them all. One key per table anyway,
   // because probeSchema asks table by table and each screen gates on the
   // table it reads. A database behind 048 costs the Diet page and the
   // Daily HQ diet card a notice naming the file. Added for the Diet
