@@ -70,6 +70,55 @@ describe('BottomNav', () => {
     const home = links(renderAt('/', createElement(BottomNav)))
     expect(home.filter((a) => a.includes('aria-current')).map((a) => attr(a, 'href'))).toEqual(['/'])
   })
+
+  const moreButton = (path) => {
+    const html = renderAt(path, createElement(BottomNav))
+    const nav = html.slice(html.indexOf('<nav aria-label="Main"'), html.indexOf('</nav>'))
+    const buttons = tags(nav).filter((t) => t.startsWith('<button'))
+    return { html, nav, buttons, button: buttons[0] }
+  }
+
+  it('the fifth slot is a More button with aria-haspopup and aria-expanded', () => {
+    const { html, nav, buttons, button } = moreButton('/budget')
+    expect(links(nav)).toHaveLength(4)
+    expect(buttons).toHaveLength(1)
+    // After the four links, not among them.
+    expect(nav.indexOf('<button')).toBeGreaterThan(nav.lastIndexOf('<a '))
+    expect(attr(button, 'type')).toBe('button')
+    expect(attr(button, 'aria-haspopup')).toBe('dialog')
+    expect(attr(button, 'aria-expanded')).toBe('false')
+    expect(attr(button, 'aria-label')).toBe('More')
+    expect(nav).toContain('>More</span>')
+    // --nav-bar-height in index.css is this height.
+    expect(button).toContain('min-h-14')
+    // All five targets answer a press the same way.
+    for (const t of [...links(nav), button]) {
+      expect(attr(t, 'class')).toMatch(/(^|\s)press(\s|$)/)
+      expect(attr(t, 'class')).not.toContain('transition-colors')
+    }
+    // The sheet is closed, and when open it renders outside the nav: the
+    // bar's own stacking context would hold its scrim under the + button.
+    expect(html).not.toContain('role="dialog"')
+    expect(html.endsWith('</nav>')).toBe(true)
+  })
+
+  it('More is marked active on /diet and not on /budget', () => {
+    const active = moreButton('/diet')
+    expect(attr(active.button, 'aria-label')).toBe('More, current section')
+    expect(attr(active.button, 'class')).toContain('text-accent')
+    // A rule as well as the colour, as on the links.
+    expect(attr(active.button, 'class')).toContain('before:bg-accent')
+    expect(links(active.nav).filter((a) => a.includes('aria-current'))).toHaveLength(0)
+    for (const path of ['/debts', '/projects', '/repairs', '/settings']) {
+      expect(attr(moreButton(path).button, 'class'), path).toContain('text-accent')
+    }
+
+    const idle = moreButton('/budget')
+    expect(attr(idle.button, 'aria-label')).toBe('More')
+    expect(attr(idle.button, 'class')).toContain('text-muted')
+    expect(attr(idle.button, 'class')).not.toContain('text-accent')
+    expect(attr(idle.button, 'class')).not.toContain('before:bg-accent')
+  })
 })
 
 describe('AmountField', () => {

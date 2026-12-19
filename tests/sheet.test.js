@@ -133,6 +133,7 @@ describe('caller drag zones', () => {
       'src/components/diet/AddFoodSheet.jsx': 1,
       'src/components/goals/GoalForm.jsx': 2,
       'src/components/ui/QuickLog.jsx': 1,
+      'src/components/layout/MoreSheet.jsx': 1,
     }
     for (const [file, n] of Object.entries(expected)) expect(count(read(file)), file).toBe(n)
   })

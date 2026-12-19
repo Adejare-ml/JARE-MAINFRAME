@@ -25,6 +25,7 @@ vi.mock('react', () => ({
 }))
 
 import { useDismissable } from '../src/hooks/useDismissable.js'
+import { leaveSheetThen } from '../src/lib/sheetNav.js'
 
 /** One mounted instance of the hook. `render` returns true when the effect ran. */
 function mountHook() {
@@ -245,5 +246,51 @@ describe('useDismissable', () => {
     expect(panel.focus).not.toHaveBeenCalled()
     expect(doc.contains).not.toHaveBeenCalled()
     expect(body.style).toEqual({ position: '', top: '', width: '', overflow: '' })
+  })
+
+  it('leaving through a More row goes back once and navigates after the pop', () => {
+    // A window whose history really moves: pushState puts the sheet entry on
+    // top, and back() pops it a task later, as a browser does, then tells the
+    // popstate listeners.
+    const env = fakeEnv()
+    const { win, winEvents } = env
+    const log = []
+    win.history.state = { idx: 0 }
+    win.history.pushState = vi.fn((state) => {
+      win.history.state = state
+    })
+    win.history.back = vi.fn(() => {
+      setTimeout(() => {
+        win.history.state = { idx: 0 }
+        log.push('pop')
+        winEvents.emit('popstate')
+      }, 0)
+    })
+    win.setTimeout = (fn, ms) => setTimeout(fn, ms)
+
+    const onClose = vi.fn(() => log.push('close'))
+    const go = vi.fn(() => log.push('go'))
+    const hook = mountHook()
+    hook.render(true, onClose)
+    vi.runAllTimers()
+    expect(win.history.state).toEqual({ sheet: true })
+
+    // The owner taps a row in More.
+    expect(leaveSheetThen({ close: onClose, go, win })).toBe('back')
+    expect(go).not.toHaveBeenCalled()
+    vi.runAllTimers()
+    // The pop closed the sheet, and the caller re-renders it closed.
+    hook.render(false, onClose)
+    vi.runAllTimers()
+
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(go).toHaveBeenCalledTimes(1)
+    // The hook's own handler closes first, and the navigation comes after
+    // the pop: a navigation before it would be undone by it.
+    expect(log).toEqual(['pop', 'close', 'go'])
+    // One back in total: the entry was consumed by the pop, so the cleanup
+    // must not go back again (that would undo the navigation).
+    expect(win.history.back).toHaveBeenCalledTimes(1)
+    expect(winEvents.count('popstate')).toBe(0)
   })
 })
