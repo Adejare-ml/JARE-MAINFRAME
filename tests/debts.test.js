@@ -16,6 +16,7 @@ import {
   addMonths,
   linkableDebts,
   planPayoff,
+  debtEvents,
 } from '../src/lib/debts.js'
 
 const NOW = new Date(2026, 7, 8) // 8 Aug 2026, local
@@ -413,5 +414,265 @@ describe('planPayoff', () => {
     expect(planPayoff([okash], 10000, 'snowball', { now: NOW })).toMatchObject({ feasible: false, reason: expect.stringMatching(/add up to more/) })
     const huge = { ...tolu, principal: 100_000_000 }
     expect(planPayoff([huge], 1000, 'snowball', { now: NOW })).toMatchObject({ feasible: false, reason: expect.stringMatching(/10 years/) })
+  })
+})
+
+describe('debtEvents', () => {
+  const now = new Date('2026-12-18T12:00:00')
+  const loan = (o = {}) => ({ id: 'l1', kind: 'loan', direction: 'i_owe', counterparty: 'Tolu', principal: 120000, amount_paid: 0, ...o })
+  const ajo = (o = {}) => ({ id: 'a1', kind: 'ajo', counterparty: 'Office circle', contribution: 30000, cycle_size: 10, cycle_position: 4, principal: 0, amount_paid: 0, ...o })
+  const run = (debts, options = {}) => debtEvents(debts, { now, ...options })
+  const brief = (e) => [e.date, e.amount, e.direction, e.kind]
+
+  it('a monthly loan gives instalments until the outstanding is used up, the last one partial', () => {
+    const debt = loan({ amount_paid: 75000, monthly_payment: 20000, due_date: '2026-12-30' })
+    const { events, notCounted } = run([debt], { horizonDays: 90 })
+    expect(events.map(brief)).toEqual([
+      ['2026-12-30', 20000, 'out', 'debt'],
+      ['2027-01-30', 20000, 'out', 'debt'],
+      ['2027-02-28', 5000, 'out', 'debt'],
+    ])
+    expect(events[0]).toEqual({
+      id: 'debt:l1:2026-12-30',
+      date: '2026-12-30',
+      amount: 20000,
+      direction: 'out',
+      kind: 'debt',
+      label: 'Tolu',
+      source: 'debt',
+      certainty: 'firm',
+      overdue: false,
+      originalDate: null,
+      meta: { debtId: 'l1' },
+    })
+    expect(notCounted).toEqual({ receivables: [], overdue: [], undated: 0 })
+  })
+
+  it('stops a monthly loan at the horizon, 45 days by default', () => {
+    const debt = loan({ monthly_payment: 20000, due_date: '2026-12-30' })
+    expect(run([debt]).events.map((e) => e.date)).toEqual(['2026-12-30', '2027-01-30'])
+    expect(run([debt], { horizonDays: 12 }).events.map((e) => e.date)).toEqual(['2026-12-30'])
+    expect(run([debt], { horizonDays: 11 }).events).toEqual([])
+  })
+
+  it('keeps the original day of the month after a short month', () => {
+    const debt = loan({ monthly_payment: 10000, due_date: '2026-10-31' })
+    expect(run([debt], { horizonDays: 110 }).events.map((e) => e.date)).toEqual(['2026-12-31', '2027-01-31', '2027-02-28', '2027-03-31'])
+  })
+
+  it('a monthly instalment that fell 3 days ago is due today and flagged', () => {
+    const debt = loan({ monthly_payment: 20000, due_date: '2026-11-15' })
+    const { events } = run([debt])
+    expect(events.map(brief)).toEqual([
+      ['2026-12-18', 20000, 'out', 'debt'],
+      ['2027-01-15', 20000, 'out', 'debt'],
+    ])
+    expect(events[0]).toMatchObject({ id: 'debt:l1:2026-12-15', overdue: true, originalDate: '2026-12-15' })
+    expect(events[1]).toMatchObject({ id: 'debt:l1:2027-01-15', overdue: false, originalDate: null })
+    // The very first instalment counts as missed too: the date it fell on is the loan's own due date.
+    const first = run([loan({ monthly_payment: 20000, due_date: '2026-12-15' })]).events
+    expect(first.map(brief)).toEqual([
+      ['2026-12-18', 20000, 'out', 'debt'],
+      ['2027-01-15', 20000, 'out', 'debt'],
+    ])
+    expect(first[0]).toMatchObject({ overdue: true, originalDate: '2026-12-15' })
+  })
+
+  it('a missed instalment comes off the outstanding before the next ones are listed', () => {
+    const debt = loan({ amount_paid: 95000, monthly_payment: 20000, due_date: '2026-11-15' })
+    expect(run([debt]).events.map(brief)).toEqual([
+      ['2026-12-18', 20000, 'out', 'debt'],
+      ['2027-01-15', 5000, 'out', 'debt'],
+    ])
+    const nearlyDone = loan({ amount_paid: 108000, monthly_payment: 20000, due_date: '2026-11-15' })
+    expect(run([nearlyDone]).events.map(brief)).toEqual([['2026-12-18', 12000, 'out', 'debt']])
+  })
+
+  it('a monthly instalment that fell 10 days ago is not shown', () => {
+    const debt = loan({ monthly_payment: 20000, due_date: '2026-11-08' })
+    const { events } = run([debt])
+    expect(events.map(brief)).toEqual([['2027-01-08', 20000, 'out', 'debt']])
+    // Seven days back is the last day it shows; eight is not.
+    expect(run([loan({ monthly_payment: 20000, due_date: '2026-11-11' })]).events[0]).toMatchObject({ overdue: true, originalDate: '2026-12-11' })
+    expect(run([loan({ monthly_payment: 20000, due_date: '2026-11-10' })]).events.map((e) => e.overdue)).toEqual([false])
+  })
+
+  it('a first instalment that is still ahead has nothing missed before it', () => {
+    const debt = loan({ monthly_payment: 20000, due_date: '2027-01-14' })
+    expect(run([debt]).events.map(brief)).toEqual([['2027-01-14', 20000, 'out', 'debt']])
+  })
+
+  it('a paid-off loan gives nothing', () => {
+    const debt = loan({ monthly_payment: 20000, due_date: '2026-12-30' })
+    expect(run([debt], { paidByDebt: { l1: 120000 } })).toEqual({ events: [], notCounted: { receivables: [], overdue: [], undated: 0 } })
+    expect(run([loan({ amount_paid: 120000, due_date: '2026-12-30' })]).events).toEqual([])
+    // The ledger total takes the place of the typed one.
+    expect(run([debt], { paidByDebt: { l1: 110000 } }).events.map(brief)).toEqual([['2026-12-30', 10000, 'out', 'debt']])
+  })
+
+  it('a one-off loan in the window is one event for what is left', () => {
+    const debt = loan({ amount_paid: 40000, due_date: '2026-12-30' })
+    expect(run([debt]).events).toEqual([
+      {
+        id: 'debt:l1:2026-12-30',
+        date: '2026-12-30',
+        amount: 80000,
+        direction: 'out',
+        kind: 'debt',
+        label: 'Tolu',
+        source: 'debt',
+        certainty: 'firm',
+        overdue: false,
+        originalDate: null,
+        meta: { debtId: 'l1' },
+      },
+    ])
+    expect(run([loan({ due_date: '2026-12-18' })]).events.map(brief)).toEqual([['2026-12-18', 120000, 'out', 'debt']])
+    expect(run([loan({ due_date: '2027-02-01' })]).events).toHaveLength(1)
+    expect(run([loan({ due_date: '2027-02-02' })]).events).toEqual([])
+  })
+
+  it('a one-off loan overdue 10 days is due today and flagged', () => {
+    const { events, notCounted } = run([loan({ due_date: '2026-12-08' })])
+    expect(events.map(brief)).toEqual([['2026-12-18', 120000, 'out', 'debt']])
+    expect(events[0]).toMatchObject({ id: 'debt:l1:2026-12-08', overdue: true, originalDate: '2026-12-08' })
+    expect(notCounted.overdue).toEqual([])
+    expect(run([loan({ due_date: '2026-11-18' })]).events).toHaveLength(1)
+  })
+
+  it('a one-off loan overdue 45 days is listed as not counted', () => {
+    const { events, notCounted } = run([loan({ amount_paid: 20000, due_date: '2026-11-03' })])
+    expect(events).toEqual([])
+    expect(notCounted.overdue).toEqual([{ debtId: 'l1', label: 'Tolu', amount: 100000, date: '2026-11-03' }])
+    expect(run([loan({ due_date: '2026-11-17' })]).notCounted.overdue).toHaveLength(1)
+  })
+
+  it('a loan with no due date counts as undated', () => {
+    const { events, notCounted } = run([loan(), loan({ id: 'l2', monthly_payment: 20000 }), loan({ id: 'l3', amount_paid: 120000 })])
+    expect(events).toEqual([])
+    expect(notCounted.undated).toBe(2)
+  })
+
+  it('money owed to me goes to receivables with no event', () => {
+    const { events, notCounted } = run([
+      loan({ id: 'r1', direction: 'owed_to_me', counterparty: 'Seyi', principal: 50000, amount_paid: 10000, due_date: '2026-12-22' }),
+      loan({ id: 'r2', direction: 'owed_to_me', counterparty: 'Kemi', principal: 15000 }),
+      loan({ id: 'r3', direction: 'owed_to_me', counterparty: 'Paid', principal: 15000, amount_paid: 15000, due_date: '2026-12-22' }),
+    ])
+    expect(events).toEqual([])
+    expect(notCounted.receivables).toEqual([
+      { debtId: 'r1', label: 'Seyi', amount: 40000, date: '2026-12-22' },
+      { debtId: 'r2', label: 'Kemi', amount: 15000, date: null },
+    ])
+    expect(notCounted.undated).toBe(0)
+  })
+
+  it('an ajo payout is an inflow of the contribution times the cycle size', () => {
+    const { events } = run([ajo({ payout_date: '2027-01-11' })])
+    expect(events).toEqual([
+      {
+        id: 'payout:a1:2027-01-11',
+        date: '2027-01-11',
+        amount: 300000,
+        direction: 'in',
+        kind: 'payout',
+        label: 'Office circle payout',
+        source: 'debt',
+        certainty: 'firm',
+        overdue: false,
+        originalDate: null,
+        meta: { debtId: 'a1' },
+      },
+    ])
+    expect(run([ajo({ kind: 'esusu', payout_date: '2026-12-18' })]).events.map(brief)).toEqual([['2026-12-18', 300000, 'in', 'payout']])
+  })
+
+  it('a past payout, one beyond the horizon and one with no pot are ignored', () => {
+    expect(run([ajo({ payout_date: '2026-12-17' })]).events).toEqual([])
+    expect(run([ajo({ payout_date: '2027-02-02' })]).events).toEqual([])
+    expect(run([ajo({ payout_date: '2027-01-11', cycle_size: null })]).events).toEqual([])
+    expect(run([ajo({ payout_date: '2027-01-11', contribution: 0 })]).events).toEqual([])
+  })
+
+  it('an ajo contribution falls on its due date', () => {
+    const { events } = run([ajo({ due_date: '2026-12-27' })])
+    expect(events).toEqual([
+      {
+        id: 'ajo:a1:2026-12-27',
+        date: '2026-12-27',
+        amount: 30000,
+        direction: 'out',
+        kind: 'ajo',
+        label: 'Office circle',
+        source: 'debt',
+        certainty: 'firm',
+        overdue: false,
+        originalDate: null,
+        meta: { debtId: 'a1' },
+      },
+    ])
+    expect(run([ajo({ due_date: '2026-12-18' })]).events.map(brief)).toEqual([['2026-12-18', 30000, 'out', 'ajo']])
+    expect(run([ajo({ due_date: '2027-02-02' })]).events).toEqual([])
+  })
+
+  it('an ajo contribution up to 7 days late is due today, and absent when older', () => {
+    const late = run([ajo({ due_date: '2026-12-15' })]).events
+    expect(late.map(brief)).toEqual([['2026-12-18', 30000, 'out', 'ajo']])
+    expect(late[0]).toMatchObject({ id: 'ajo:a1:2026-12-15', overdue: true, originalDate: '2026-12-15' })
+    expect(run([ajo({ due_date: '2026-12-11' })]).events).toHaveLength(1)
+    expect(run([ajo({ due_date: '2026-12-10' })])).toEqual({ events: [], notCounted: { receivables: [], overdue: [], undated: 0 } })
+  })
+
+  it('an ajo with no contribution or no due date has no outflow, and is not undated', () => {
+    expect(run([ajo({ due_date: '2026-12-27', contribution: 0 })]).events).toEqual([])
+    expect(run([ajo()])).toEqual({ events: [], notCounted: { receivables: [], overdue: [], undated: 0 } })
+  })
+
+  it('one ajo can give both a contribution and a payout', () => {
+    const { events } = run([ajo({ due_date: '2026-12-27', payout_date: '2027-01-11' })])
+    expect(events.map(brief)).toEqual([
+      ['2026-12-27', 30000, 'out', 'ajo'],
+      ['2027-01-11', 300000, 'in', 'payout'],
+    ])
+  })
+
+  it('settled debts are ignored', () => {
+    const { events, notCounted } = run([
+      loan({ settled: true, due_date: '2026-12-30' }),
+      loan({ id: 'l2', settled: true }),
+      loan({ id: 'r1', settled: true, direction: 'owed_to_me' }),
+      ajo({ settled: true, due_date: '2026-12-27', payout_date: '2027-01-11' }),
+    ])
+    expect(events).toEqual([])
+    expect(notCounted).toEqual({ receivables: [], overdue: [], undated: 0 })
+  })
+
+  it('events are sorted by date', () => {
+    const { events } = run([
+      ajo({ due_date: '2026-12-27', payout_date: '2027-01-11' }),
+      loan({ monthly_payment: 20000, due_date: '2026-12-30' }),
+      loan({ id: 'l2', counterparty: 'OKash', principal: 15000, due_date: '2026-12-20' }),
+      loan({ id: 'l3', counterparty: 'Late', principal: 9000, due_date: '2026-12-10' }),
+    ])
+    const dates = events.map((e) => e.date)
+    expect(dates).toEqual([...dates].sort())
+    expect(events.map((e) => e.id)).toEqual([
+      'debt:l3:2026-12-10',
+      'debt:l2:2026-12-20',
+      'ajo:a1:2026-12-27',
+      'debt:l1:2026-12-30',
+      'payout:a1:2027-01-11',
+      'debt:l1:2027-01-30',
+    ])
+  })
+
+  it('nothing and junk give an empty answer', () => {
+    const empty = { events: [], notCounted: { receivables: [], overdue: [], undated: 0 } }
+    expect(debtEvents([], { now })).toEqual(empty)
+    expect(debtEvents(null, { now })).toEqual(empty)
+    expect(debtEvents(undefined)).toEqual(empty)
+    expect(debtEvents([null, undefined], { now })).toEqual(empty)
+    expect(run([loan({ due_date: 'not a date' })]).events).toEqual([])
+    expect(run([loan({ monthly_payment: 20000, due_date: 'not a date' })]).events).toEqual([])
   })
 })
