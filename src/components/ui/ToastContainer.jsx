@@ -61,7 +61,7 @@ export default function ToastContainer() {
                     t.action.onClick()
                     removeToast(t.id)
                   }}
-                  className="px-3 min-h-12 text-body-sm font-semibold text-accent"
+                  className="press px-3 min-h-12 text-body-sm font-semibold text-accent"
                 >
                   {t.action.label}
                 </button>
@@ -70,7 +70,7 @@ export default function ToastContainer() {
                 type="button"
                 onClick={() => removeToast(t.id)}
                 aria-label="Dismiss notification"
-                className="w-12 h-12 flex items-center justify-center text-muted hover:text-foreground"
+                className="press w-12 h-12 flex items-center justify-center text-muted hover:text-foreground"
               >
                 <Icon name="close" size={16} />
               </button>

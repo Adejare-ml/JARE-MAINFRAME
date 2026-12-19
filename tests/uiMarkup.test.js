@@ -1,10 +1,13 @@
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
 import Readout from '../src/components/ui/Readout.jsx'
 import BottomNav from '../src/components/layout/BottomNav.jsx'
 import AmountField from '../src/components/ui/AmountField.jsx'
+import ListRow from '../src/components/ui/ListRow.jsx'
+import Segmented from '../src/components/ui/Segmented.jsx'
 
 /**
  * Markup of the shared primitives, rendered to a string (no DOM in this
@@ -173,5 +176,60 @@ describe('AmountField', () => {
     expect(sizeOf('12345678901')).toContain('text-figure')
     expect(sizeOf('12345678901')).not.toContain('text-[26px]')
     expect(sizeOf('999999999999.99')).toContain('text-figure')
+  })
+})
+
+/** Does the tag carry `name` as a whole class? */
+const hasClass = (tag, name) => (attr(tag, 'class') ?? '').split(/\s+/).includes(name)
+
+describe('press feedback', () => {
+  it('an interactive ListRow carries press-surface and a static one does not', () => {
+    const button = tags(render(createElement(ListRow, { title: 'Row', onClick: () => {} })))[0]
+    expect(button.startsWith('<button')).toBe(true)
+    expect(hasClass(button, 'press-surface')).toBe(true)
+
+    const link = tags(renderAt('/', createElement(ListRow, { title: 'Row', to: '/budget' })))[0]
+    expect(link.startsWith('<a ')).toBe(true)
+    expect(hasClass(link, 'press-surface')).toBe(true)
+
+    // The surface comes from .press-surface alone: no colour transition and
+    // no hover fill of its own, which would stick after a tap on a phone.
+    for (const tag of [button, link]) {
+      expect(attr(tag, 'class')).not.toContain('transition-colors')
+      expect(attr(tag, 'class')).not.toContain('hover:bg-surface-2')
+      expect(attr(tag, 'class')).not.toContain('active:bg-surface-2')
+      expect(hasClass(tag, 'min-h-12')).toBe(true)
+    }
+
+    const plain = tags(render(createElement(ListRow, { title: 'Row' })))[0]
+    expect(plain.startsWith('<div')).toBe(true)
+    expect(attr(plain, 'class')).not.toContain('press')
+  })
+
+  it('Segmented buttons carry press', () => {
+    const options = [
+      { value: 'a', label: 'One' },
+      { value: 'b', label: 'Two' },
+      { value: 'c', label: 'Three' },
+    ]
+    for (const tabs of [false, true]) {
+      const html = render(createElement(Segmented, { options, value: 'b', onChange: () => {}, label: 'Pick', tabs }))
+      const buttons = tags(html).filter((t) => t.startsWith('<button'))
+      expect(buttons).toHaveLength(3)
+      for (const b of buttons) {
+        expect(hasClass(b, 'press')).toBe(true)
+        // The colour flips at once; only the indicator slides.
+        expect(attr(b, 'class')).not.toContain('transition-colors')
+      }
+      expect(html).toContain('segmented-indicator')
+    }
+  })
+
+  it('both toast buttons carry press', () => {
+    // A toast only renders once one is queued, so this reads the source.
+    const source = readFileSync(new URL('../src/components/ui/ToastContainer.jsx', import.meta.url), 'utf8')
+    const buttons = source.match(/<button[\s\S]*?>\n/g) ?? []
+    expect(buttons).toHaveLength(2)
+    for (const b of buttons) expect(b).toMatch(/className="press /)
   })
 })

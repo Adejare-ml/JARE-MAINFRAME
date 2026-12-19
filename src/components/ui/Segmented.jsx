@@ -1,7 +1,8 @@
 /**
  * A filter or tab control with a sliding indicator. Replaces pill-chip rows.
  * Equal-width segments, each a full 48px target; the indicator moves by
- * transform over --dur-state.
+ * transform over --dur-state. A segment's text changes colour at once and
+ * the segment answers a press with `.press`.
  *
  * With `tabs`, segments are role="tab" (pass `idPrefix` so each can name its
  * panel: `${idPrefix}-tab-${value}` controls `${idPrefix}-panel-${value}`);
@@ -44,7 +45,7 @@ export default function Segmented({ options, value, onChange, label, tabs = fals
             aria-controls={tabs ? `${idPrefix}-panel-${o.value}` : undefined}
             aria-pressed={tabs ? undefined : selected}
             onClick={() => onChange(o.value)}
-            className={`relative z-10 flex-1 min-w-14 px-3 text-body-sm font-semibold transition-colors duration-150 ${
+            className={`press relative z-10 flex-1 min-w-14 px-3 text-body-sm font-semibold ${
               selected ? 'text-foreground' : 'text-muted hover:text-foreground'
             }`}
           >

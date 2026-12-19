@@ -5,7 +5,10 @@ import { Link } from 'react-router-dom'
  * `divide-y divide-border`; wrap them in <ListRows>). 48px tall, 56px with a
  * subtitle; 12px side padding. The title truncates; `trailing` never shrinks,
  * so an amount is never cut. Interactive rows (onClick or to) render a
- * button or Link and change surface to surface-2 when pressed; no scale.
+ * button or Link with `.press-surface` (index.css): the surface-2 fill comes
+ * up the instant a finger lands and eases away on release, and shows on
+ * hover only where the pointer can hover. No scale, which would shift the
+ * amount.
  *
  * @param {object} props
  * @param {React.ReactNode} [props.leading] - a CategoryMark, StatusDot or checkbox
@@ -33,7 +36,7 @@ export default function ListRow({ leading, title, subtitle, meta, trailing, onCl
     </>
   )
   const base = `flex items-center gap-3 w-full px-3 py-2 text-left ${tall ? 'min-h-14' : 'min-h-12'} ${isNew ? 'row-enter' : ''}`
-  const interactive = 'transition-colors duration-150 hover:bg-surface-2 active:bg-surface-2'
+  const interactive = 'press-surface'
   if (to) {
     return (
       <Link to={to} aria-label={label} className={`${base} ${interactive}`}>
