@@ -365,13 +365,15 @@ html:has(.sheet-scrim) {
   padding-bottom: max(0px, calc(env(safe-area-inset-bottom, 0px) - var(--sheet-kb, 0px)));
 }
 /* Card-coloured filler under a bottom sheet: seen only while it is
- * rubber-banded upward or the keyboard lift is settling. */
+ * rubber-banded upward or the keyboard lift is settling. It starts 2px up,
+ * one past the surface's bottom border: starting on the border leaves a
+ * hairline at fractional offsets, where the two edges anti-alias together. */
 .sheet-panel[data-anchor^="bottom"]::after {
   content: "";
   position: absolute;
   left: 0;
   right: 0;
-  top: calc(100% - 1px);
+  top: calc(100% - 2px);
   height: 6rem;
   background: var(--color-card);
   border-inline: 1px solid var(--color-border);

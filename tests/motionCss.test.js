@@ -177,6 +177,18 @@ describe('motion CSS', () => {
     expect(motion).not.toMatch(/\.sheet-surface\s+\*/)
   })
 
+  it('the filler under a bottom sheet overlaps the surface past its border', () => {
+    const rules = rulesFor(motion, '.sheet-panel[data-anchor^="bottom"]::after')
+    expect(rules).toHaveLength(1)
+    const filler = declarations(rules[0].body)
+    expect(filler.background).toBe('var(--color-card)')
+    // The surface's bottom border is 1px. Starting exactly on it leaves a
+    // hairline while the sheet is rubber-banded to a fractional offset: the
+    // two anti-aliased edges coincide and the border shows through. One
+    // pixel more, over the surface's own card colour, hides it.
+    expect(filler.top).toBe('calc(100% - 2px)')
+  })
+
   it('offsets derive from --nav-height', () => {
     const files = [
       'src/components/ui/QuickLog.jsx',
