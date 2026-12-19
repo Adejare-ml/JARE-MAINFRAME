@@ -99,9 +99,12 @@
   --radius-lg: 4px;
   --radius-md: 4px;
 
-  /* Motion. Enter/move on --ease-out, state changes on --ease-standard. */
+  /* Motion. --ease-out is the drawer curve: sheets, indicators, progress and
+   * anything settling after a finger. --ease-enter is the strong ease-out for
+   * enters and press release. --ease-standard is for state changes. */
   --ease-out: cubic-bezier(0.32, 0.72, 0, 1);
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-enter: cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 :root {
@@ -109,6 +112,8 @@
   --dur-state: 180ms;
   --dur-sheet: 260ms;
   --dur-sheet-exit: 200ms;
+  --nav-bar-height: 3.5rem; /* BottomNav items are min-h-14 */
+  --nav-height: calc(var(--nav-bar-height) + env(safe-area-inset-bottom, 0px));
 }
 
 /* Light theme, opt-in (Settings → Appearance), set on <html> before first
@@ -225,6 +230,10 @@ summary:focus-visible,
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
+/* The quick log figure shows focus with an accent underline on its wrapper. */
+.amount-input:focus-visible {
+  outline: none;
+}
 
 /* ═══════════════════════════════════════════
    Scrollbar
@@ -256,24 +265,57 @@ summary:focus-visible,
 /* ═══════════════════════════════════════════
    Motion (docs/design-system.md, "Motion")
    ═══════════════════════════════════════════
- * CSS only, transform and opacity only, transitions rather than keyframes so
- * everything is interruptible. Nothing animates on page load or route change.
- * Under reduced motion every transform is off; opacity fades of 120ms or less
- * stay, and sheets and toasts appear instantly. */
+ * Transform and opacity only. Transitions, not keyframes, for anything a
+ * finger can interrupt, so a move always starts from where the element is.
+ * Nothing animates on page load or route change. Under reduced motion
+ * movement is off: sheets fade over 120ms or less, and toasts appear at once. */
 
-/* 1. Press: buttons scale to 0.98. Rows change surface only (no class). */
+/* 1. Press. `.press` scales a button to 0.98. `.press-surface` is for
+ * full-width rows, where a scale would shift the amount: the surface comes up
+ * the instant the finger lands and eases away on release. Both are unlayered,
+ * so they beat Tailwind utilities on the same element: `.press` replaces any
+ * `transition-*` class and `.press-surface` forces `position: relative`.
+ * Never put `.press-surface` on a `fixed` or `absolute` element. */
 .press {
-  transition: transform var(--dur-press) var(--ease-standard);
+  transition: transform var(--dur-press) var(--ease-enter);
 }
 .press:active:not(:disabled) {
   transform: scale(0.98);
 }
 
-/* 2. Sheet: translateY in and out, scrim fades. `data-state` is set by
- * Sheet.jsx; `@starting-style` gives the enter without a mount effect. */
+.press-surface {
+  position: relative;
+  isolation: isolate;
+}
+.press-surface::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--color-surface-2);
+  border-radius: inherit;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-press) var(--ease-enter);
+}
+.press-surface:active:not(:disabled)::before {
+  opacity: 1;
+  transition-duration: 0ms;
+}
+@media (hover: hover) and (pointer: fine) {
+  .press-surface:hover:not(:disabled)::before {
+    opacity: 1;
+  }
+}
+
+/* 2. Sheet: translateY in and out, scrim fades. `data-state` and
+ * `data-anchor` are set by Sheet.jsx; `@starting-style` gives the enter
+ * without a mount effect. A drag writes inline styles over these and clears
+ * them again (src/lib/sheetGesture.js). */
 .sheet-scrim {
   background: rgba(0, 0, 0, 0.6);
   opacity: 1;
+  touch-action: none;
   transition: opacity var(--dur-sheet) var(--ease-out);
   @starting-style {
     opacity: 0;
@@ -283,6 +325,26 @@ summary:focus-visible,
   opacity: 0;
   transition-duration: var(--dur-sheet-exit);
 }
+
+/* No pull-to-refresh behind an open sheet. */
+html:has(.sheet-scrim) {
+  overscroll-behavior-y: contain;
+}
+
+/* Keyboard lift: by transform, so it animates and never reflows. */
+.sheet-wrap {
+  transform: translateY(calc(var(--sheet-kb, 0px) * -1));
+  transition: transform var(--dur-state) var(--ease-out);
+}
+.sheet-wrap[data-anchor="center"] {
+  transform: translateY(calc(var(--sheet-kb, 0px) * -0.5));
+}
+@media (width >= 40rem) {
+  .sheet-wrap[data-anchor="bottom-center"] {
+    transform: translateY(calc(var(--sheet-kb, 0px) * -0.5));
+  }
+}
+
 .sheet-panel {
   transform: translateY(0);
   transition: transform var(--dur-sheet) var(--ease-out);
@@ -291,8 +353,51 @@ summary:focus-visible,
   }
 }
 .sheet-panel[data-state="closing"] {
-  transform: translateY(100%);
+  transform: translateY(calc(100% + var(--sheet-kb, 0px)));
   transition-duration: var(--dur-sheet-exit);
+}
+
+.sheet-surface {
+  max-height: calc(var(--sheet-vh, 100dvh) * 0.9);
+  overscroll-behavior: contain;
+}
+.sheet-panel[data-anchor^="bottom"] .sheet-surface {
+  padding-bottom: max(0px, calc(env(safe-area-inset-bottom, 0px) - var(--sheet-kb, 0px)));
+}
+/* Card-coloured filler under a bottom sheet: seen only while it is
+ * rubber-banded upward or the keyboard lift is settling. */
+.sheet-panel[data-anchor^="bottom"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% - 1px);
+  height: 6rem;
+  background: var(--color-card);
+  border-inline: 1px solid var(--color-border);
+  pointer-events: none;
+}
+@media (width >= 40rem) {
+  .sheet-panel[data-anchor="bottom-center"]::after {
+    display: none;
+  }
+  .sheet-panel[data-anchor="bottom-center"] .sheet-surface {
+    padding-bottom: 0;
+  }
+}
+
+/* Drag zones take the touch only where the sheet can actually be dragged. */
+.sheet-panel[data-anchor="bottom"] [data-sheet-drag] {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+@media (width < 40rem) {
+  .sheet-panel[data-anchor="bottom-center"] [data-sheet-drag] {
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
 }
 /* A centred dialog has no edge to come from: it fades. */
 .sheet-panel[data-center="true"] {
@@ -312,8 +417,8 @@ summary:focus-visible,
   opacity: 1;
   transform: translateY(0);
   transition:
-    opacity var(--dur-state) var(--ease-out),
-    transform var(--dur-state) var(--ease-out);
+    opacity var(--dur-state) var(--ease-enter),
+    transform var(--dur-state) var(--ease-enter);
   @starting-style {
     opacity: 0;
     transform: translateY(8px);
@@ -331,12 +436,18 @@ summary:focus-visible,
   opacity: 1;
   transform: translateY(0);
   transition:
-    opacity var(--dur-state) var(--ease-out),
-    transform var(--dur-state) var(--ease-out);
+    opacity var(--dur-state) var(--ease-enter),
+    transform var(--dur-state) var(--ease-enter);
   @starting-style {
     opacity: 0;
     transform: translateY(-4px);
   }
+}
+
+/* A row that slides sideways under the finger (SwipeRow) leaves vertical
+ * panning to the page. */
+.swipe-row-slide {
+  touch-action: pan-y;
 }
 
 /* 5. Sync pulse: once, when a sync completes while the app is open. The one
@@ -403,19 +514,35 @@ summary:focus-visible,
   .press:active:not(:disabled) {
     transform: none;
   }
-  .sheet-panel,
-  .sheet-panel[data-state="closing"] {
-    transform: none;
+  /* Sheets fade in place. The centred selectors are listed because
+   * `.sheet-panel[data-center="true"]` outranks a bare `.sheet-panel`. */
+  .sheet-wrap {
     transition: none;
+  }
+  .sheet-panel,
+  .sheet-panel[data-state="closing"],
+  .sheet-panel[data-center="true"] {
+    transform: none;
+    opacity: 1;
+    transition: opacity 120ms linear;
     @starting-style {
       transform: none;
+      opacity: 0;
     }
   }
+  .sheet-panel[data-state="closing"],
+  .sheet-panel[data-center="true"][data-state="closing"] {
+    opacity: 0;
+    transition-duration: 100ms;
+  }
   .sheet-scrim {
-    transition-duration: 120ms;
+    transition: opacity 120ms linear;
   }
   .sheet-scrim[data-state="closing"] {
-    transition-duration: 0ms;
+    transition-duration: 100ms;
+  }
+  .press-surface::before {
+    transition: none;
   }
   .toast,
   .toast[data-leaving="true"] {

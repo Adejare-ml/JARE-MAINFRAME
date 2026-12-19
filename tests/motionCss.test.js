@@ -88,4 +88,92 @@ describe('motion CSS', () => {
     expect(decl.transition).toMatch(/^opacity\b/)
     expect(decl.transition).not.toMatch(/transform/)
   })
+
+  it('declares the enter curve and keeps the drawer curve', () => {
+    expect(css).toContain('--ease-enter: cubic-bezier(0.23, 1, 0.32, 1);')
+    expect(css).toContain('--ease-out: cubic-bezier(0.32, 0.72, 0, 1);')
+  })
+
+  it('never eases in', () => {
+    expect(motion).not.toMatch(/ease-in(?!-out)/)
+    expect(css).not.toMatch(/--ease-in\b/)
+  })
+
+  it('no duration token is over 300ms and the sheet exits faster than it enters', () => {
+    const tokens = Object.fromEntries([...css.matchAll(/(--dur-[a-z-]+):\s*(\d+)ms;/g)].map((m) => [m[1], Number(m[2])]))
+    expect(Object.keys(tokens)).toEqual(expect.arrayContaining(['--dur-press', '--dur-state', '--dur-sheet', '--dur-sheet-exit']))
+    for (const ms of Object.values(tokens)) expect(ms).toBeLessThanOrEqual(300)
+    expect(tokens['--dur-sheet-exit']).toBeLessThan(tokens['--dur-sheet'])
+  })
+
+  it('transitions touch only transform, opacity and stroke-dashoffset', () => {
+    const allowed = new Set(['transform', 'opacity', 'stroke-dashoffset', 'none'])
+    const shorthands = [...motion.matchAll(/transition:\s*([^;{}]+);/g)].map((m) => m[1])
+    expect(shorthands.length).toBeGreaterThan(0)
+    for (const value of shorthands) {
+      for (const part of value.split(',')) expect(allowed).toContain(part.trim().split(/\s+/)[0])
+    }
+    for (const m of motion.matchAll(/transition-property:\s*([^;{}]+);/g)) {
+      for (const part of m[1].split(',')) expect(allowed).toContain(part.trim())
+    }
+  })
+
+  it('nothing scales from zero', () => {
+    expect(motion).not.toMatch(/scale(?:3d|[XY])?\(\s*0(?:\.0*)?\s*[,)]/)
+  })
+
+  it('--nav-height includes the safe-area inset', () => {
+    expect(css).toContain('--nav-bar-height: 3.5rem;')
+    expect(css).toContain('--nav-height: calc(var(--nav-bar-height) + env(safe-area-inset-bottom, 0px));')
+  })
+
+  it('the row hover is gated to fine pointers', () => {
+    const hovers = (text) => blocks(text).filter((b) => !b.prelude.startsWith('@') && b.prelude.includes('.press-surface:hover'))
+    // Never at the top level, where a touch screen would leave the row lit.
+    expect(hovers(motion)).toEqual([])
+    const GATE = '@media (hover: hover) and (pointer: fine)'
+    const atRules = blocks(motion).filter((b) => b.prelude.startsWith('@'))
+    const gated = atRules.filter((b) => b.prelude === GATE)
+    expect(gated.flatMap((b) => hovers(b.body)).length).toBeGreaterThan(0)
+    // No other at-rule may carry it either: not even the reduced-motion block.
+    const elsewhere = atRules.filter((b) => b.prelude !== GATE && b.body.includes('.press-surface:hover'))
+    expect(elsewhere.map((b) => b.prelude)).toEqual([])
+  })
+
+  it('reduced-motion sheets fade in 120ms or less, centred dialogs included', () => {
+    const body = reducedMotion[0].body
+    const declFor = (selector) => {
+      const rules = rulesFor(body, selector)
+      expect(rules.length, selector).toBeGreaterThan(0)
+      return Object.assign({}, ...rules.map((r) => declarations(r.body)))
+    }
+    const fadeMs = (decl) => Number(/^opacity (\d+)ms\b/.exec(decl.transition ?? '')?.[1] ?? NaN)
+
+    for (const selector of ['.sheet-panel', '.sheet-panel[data-center="true"]']) {
+      const decl = declFor(selector)
+      expect(decl.transform, selector).toBe('none')
+      expect(fadeMs(decl), selector).toBeGreaterThan(0)
+      expect(fadeMs(decl), selector).toBeLessThanOrEqual(120)
+    }
+    for (const selector of ['.sheet-panel[data-state="closing"]', '.sheet-panel[data-center="true"][data-state="closing"]']) {
+      const decl = declFor(selector)
+      expect(decl.opacity, selector).toBe('0')
+      expect(parseInt(decl['transition-duration'], 10), selector).toBeGreaterThan(0)
+      expect(parseInt(decl['transition-duration'], 10), selector).toBeLessThanOrEqual(120)
+    }
+    const scrim = declFor('.sheet-scrim')
+    expect(fadeMs(scrim)).toBeGreaterThan(0)
+    expect(fadeMs(scrim)).toBeLessThanOrEqual(120)
+    const scrimClosing = declFor('.sheet-scrim[data-state="closing"]')
+    expect(parseInt(scrimClosing['transition-duration'], 10)).toBeGreaterThan(0)
+    expect(parseInt(scrimClosing['transition-duration'], 10)).toBeLessThanOrEqual(120)
+  })
+
+  it('sheet scroll containment is on the surface only', () => {
+    const rules = rulesFor(motion, '.sheet-surface')
+    expect(rules.length).toBeGreaterThan(0)
+    expect(rules.some((r) => declarations(r.body)['overscroll-behavior'] === 'contain')).toBe(true)
+    // A descendant rule would cut scroll chaining between a sheet's own scrollers.
+    expect(motion).not.toMatch(/\.sheet-surface\s+\*/)
+  })
 })
