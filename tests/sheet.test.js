@@ -116,8 +116,8 @@ describe('Sheet markup', () => {
 /**
  * The caller rows the spec names as drag zones (section 6.3), read from
  * source: a title row marked `data-sheet-drag` moves its sheet like the
- * handle strip does. QuickLog, MoreSheet and Kit get theirs with their own
- * tasks.
+ * handle strip does. Kit's three demo sheets share one header component, so
+ * its source carries the attribute once.
  */
 describe('caller drag zones', () => {
   const read = (rel) => readFileSync(fileURLToPath(new URL(`../${rel}`, import.meta.url)), 'utf8')
@@ -134,6 +134,7 @@ describe('caller drag zones', () => {
       'src/components/goals/GoalForm.jsx': 2,
       'src/components/ui/QuickLog.jsx': 1,
       'src/components/layout/MoreSheet.jsx': 1,
+      'src/dev/Kit.jsx': 1,
     }
     for (const [file, n] of Object.entries(expected)) expect(count(read(file)), file).toBe(n)
   })

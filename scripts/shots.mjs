@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* global document, window, getComputedStyle -- inside page.evaluate, which runs in the browser */
+/* global document, window, getComputedStyle -- inside page.evaluate and waitForFunction, which run in the browser */
 /**
  * Screenshots for the design review: each route at 360 x 740 in dark and
  * light (and OLED on request), against the DEV fixture session
@@ -10,11 +10,26 @@
  *                    [--out <dir>] [--width 360] [--height 740] [--prefix name]
  *                    [--time HH:MM]   (Lagos clock for the page, default 10:30;
  *                                      use 20:30 to see the evening panels)
+ *                    [--reduced-motion]
+ *                    [--open quicklog|more|kit]
  *
  * Writes <out>/<prefix><route>-<theme>.png (the first 740px, what a phone
  * shows) and <route>-<theme>-full.png (the whole page). Starts a Vite dev
  * server on a free port unless SHOTS_URL points at one already running.
  * Also reports horizontal overflow and any text under 12px it finds.
+ *
+ * --reduced-motion takes no value and may sit anywhere, before a route too.
+ * The pages run with prefers-reduced-motion: reduce and every file name
+ * gains -reduced (<route>-<theme>-reduced.png).
+ *
+ * --open opens one sheet after the normal captures and writes
+ * <route>-<theme>[-reduced]-sheet-<which>.png once it has settled:
+ *   quicklog  the quick log button (any page inside the app shell)
+ *   more      the bottom bar's More slot (any page inside the app shell)
+ *   kit       the "Open sheet" button (only on /__kit)
+ * The same overflow and small-text report runs with the sheet open. It also
+ * flags a dialog whose bottom edge is below the viewport and, with
+ * --reduced-motion, a sheet panel that still carries a transform.
  *
  * Playwright is not a project dependency: it is resolved from the machine's
  * global install (NODE_PATH), the way CI images and this repo's agents have it.
@@ -39,7 +54,12 @@ const opt = (name, fallback) => {
   const i = args.indexOf(`--${name}`)
   return i >= 0 ? args[i + 1] : fallback
 }
-const routes = args.filter((a, i) => !a.startsWith('--') && !(i > 0 && args[i - 1].startsWith('--')))
+// A flag in this set takes no value, so the argument after it is not
+// swallowed: `--reduced-motion /` still captures `/`.
+const BOOLEAN_FLAGS = new Set(['--reduced-motion'])
+const isFlag = (a) => a.startsWith('--')
+const takesValue = (a) => isFlag(a) && !BOOLEAN_FLAGS.has(a)
+const routes = args.filter((a, i) => !isFlag(a) && !(i > 0 && takesValue(args[i - 1])))
 if (routes.length === 0) routes.push('/')
 const themes = opt('themes', 'dark,light').split(',')
 const scenario = opt('scenario', 'ok')
@@ -48,6 +68,19 @@ const width = Number(opt('width', 360))
 const height = Number(opt('height', 740))
 const prefix = opt('prefix', '')
 const clock = opt('time', '10:30')
+const reducedMotion = args.includes('--reduced-motion')
+const openWhich = opt('open', null)
+
+/** What --open clicks: one locator each. */
+const OPENERS = {
+  quicklog: (page) => page.locator('button[aria-label="Quick log"]'),
+  more: (page) => page.locator('nav[aria-label="Main"] button[aria-haspopup="dialog"]'),
+  kit: (page) => page.getByRole('button', { name: 'Open sheet', exact: true }),
+}
+if (args.includes('--open') && !Object.hasOwn(OPENERS, openWhich ?? '')) {
+  console.error(`--open takes one of: ${Object.keys(OPENERS).join(', ')}`)
+  process.exit(1)
+}
 
 /** Today in Lagos at the given HH:MM, as an absolute instant (Lagos is UTC+1, no DST). */
 function lagosInstant(hhmm) {
@@ -86,6 +119,60 @@ async function startServer() {
 
 const slug = (route) => (route === '/' ? 'home' : route.replace(/^\//, '').replace(/[^\w-]+/g, '-'))
 
+/** Horizontal overflow and text under 12px on the page as it stands, as a list of flags. */
+async function inspect(page) {
+  const report = await page.evaluate(() => {
+    const overflow = document.documentElement.scrollWidth > window.innerWidth
+    const small = []
+    for (const el of document.querySelectorAll('body *')) {
+      if (!el.childNodes.length || ![...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue
+      const cs = getComputedStyle(el)
+      if (cs.display === 'none' || cs.visibility === 'hidden' || el.closest('.sr-only')) continue
+      if (parseFloat(cs.fontSize) < 12) small.push(`${el.tagName.toLowerCase()} ${cs.fontSize} "${el.textContent.trim().slice(0, 30)}"`)
+    }
+    return { overflow, scrollWidth: document.documentElement.scrollWidth, small: small.slice(0, 10) }
+  })
+  const flags = []
+  if (report.overflow) flags.push(`horizontal overflow (${report.scrollWidth}px)`)
+  if (report.small.length) flags.push(`text under 12px: ${report.small.join('; ')}`)
+  return flags
+}
+
+/**
+ * Open one sheet, wait for it to settle, capture it and report on it.
+ * Returns the flags found.
+ */
+async function captureSheet(page, which, name) {
+  await OPENERS[which](page).click()
+  await page.waitForSelector('[role="dialog"]')
+  // Settled: nothing still running. An animation that never ends (a
+  // spinner on the page behind) is not waited for.
+  await page.waitForFunction(() =>
+    document.getAnimations().every((a) => a.playState !== 'running' || a.effect?.getComputedTiming().endTime === Infinity),
+  )
+  await page.waitForTimeout(50)
+  await page.screenshot({ path: join(out, `${name}.png`) })
+
+  const flags = await inspect(page)
+  const sheet = await page.evaluate(() => {
+    const dialog = document.querySelector('[role="dialog"]')
+    const panel = document.querySelector('.sheet-panel')
+    return {
+      bottom: dialog ? dialog.getBoundingClientRect().bottom : null,
+      innerHeight: window.innerHeight,
+      transform: panel ? getComputedStyle(panel).transform : null,
+    }
+  })
+  // Half a pixel of slack for a fractional layout edge.
+  if (sheet.bottom !== null && sheet.bottom > sheet.innerHeight + 0.5) {
+    flags.push(`dialog bottom edge at ${Math.round(sheet.bottom)}px, below the ${sheet.innerHeight}px viewport`)
+  }
+  if (reducedMotion && sheet.transform !== null && sheet.transform !== 'none') {
+    flags.push(`sheet panel has a transform under reduced motion (${sheet.transform})`)
+  }
+  return flags
+}
+
 const server = await startServer()
 const browser = await playwright.chromium.launch()
 let problems = 0
@@ -97,6 +184,7 @@ try {
         deviceScaleFactor: 2,
         timezoneId: 'Africa/Lagos',
         locale: 'en-NG',
+        ...(reducedMotion ? { reducedMotion: 'reduce' } : {}),
       })
       await context.addInitScript(([t]) => {
         localStorage.setItem('theme_mode', t === 'light' ? 'light' : 'dark')
@@ -110,26 +198,20 @@ try {
       await page.goto(`${server.url}${route}${sep}fixture=${scenario}`, { waitUntil: 'networkidle' })
       await page.evaluate(() => document.fonts.ready)
       await page.waitForTimeout(500)
-      const name = `${prefix}${slug(route)}-${theme}`
+      const name = `${prefix}${slug(route)}-${theme}${reducedMotion ? '-reduced' : ''}`
       await page.screenshot({ path: join(out, `${name}.png`) })
       await page.screenshot({ path: join(out, `${name}-full.png`), fullPage: true })
 
-      const report = await page.evaluate(() => {
-        const overflow = document.documentElement.scrollWidth > window.innerWidth
-        const small = []
-        for (const el of document.querySelectorAll('body *')) {
-          if (!el.childNodes.length || ![...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue
-          const cs = getComputedStyle(el)
-          if (cs.display === 'none' || cs.visibility === 'hidden' || el.closest('.sr-only')) continue
-          if (parseFloat(cs.fontSize) < 12) small.push(`${el.tagName.toLowerCase()} ${cs.fontSize} "${el.textContent.trim().slice(0, 30)}"`)
-        }
-        return { overflow, scrollWidth: document.documentElement.scrollWidth, small: small.slice(0, 10) }
-      })
-      const flags = []
-      if (report.overflow) flags.push(`horizontal overflow (${report.scrollWidth}px)`)
-      if (report.small.length) flags.push(`text under 12px: ${report.small.join('; ')}`)
+      const flags = await inspect(page)
       problems += flags.length
       console.log(`${join(out, name)}.png${flags.length ? `  !! ${flags.join(' | ')}` : ''}`)
+
+      if (openWhich) {
+        const sheetName = `${name}-sheet-${openWhich}`
+        const sheetFlags = await captureSheet(page, openWhich, sheetName)
+        problems += sheetFlags.length
+        console.log(`${join(out, sheetName)}.png${sheetFlags.length ? `  !! ${sheetFlags.join(' | ')}` : ''}`)
+      }
       await context.close()
     }
   }
