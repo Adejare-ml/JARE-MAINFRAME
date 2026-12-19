@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { readFileSync } from 'node:fs'
 import { checkFiles } from '../scripts/check-style.mjs'
 import KitCharts, { buildKitChartStates } from '../src/dev/KitCharts.jsx'
 import { describeForecastPanel } from '../src/lib/forecastCopy.js'
@@ -18,12 +19,21 @@ const FORECAST_PATHS = [
   'src/lib/schedule.js',
   'src/dev/KitCharts.jsx',
   'src/dev/forecastFixture.js',
+  'src/lib/forecastData.js',
+  'src/components/budget',
 ]
 
 describe('forecast files are clean', () => {
   it('have no emoji and no raw colour', () => {
     const problems = checkFiles(FORECAST_PATHS).map((p) => `${p.file}:${p.line} ${p.kind} ${p.detail}`)
     expect(problems).toEqual([])
+  })
+
+  it('leave Budget with exactly one display figure', () => {
+    const source = readFileSync(new URL('../src/pages/Budget.jsx', import.meta.url), 'utf8')
+    expect((source.match(/size="display"/g) || []).length).toBe(1)
+    expect(source).toContain("import ForecastPanel from '../components/budget/ForecastPanel'")
+    expect(source).toContain('{isCurrent && <ForecastPanel wallets={wallets} />}')
   })
 })
 
