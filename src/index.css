@@ -326,6 +326,15 @@ summary:focus-visible,
   transition-duration: var(--dur-sheet-exit);
 }
 
+/* A sheet is fixed to the viewport wherever its caller renders it. Inside a
+ * `space-y-*` parent the scrim and the wrap would otherwise take that
+ * utility's bottom margin, and `inset-0` plus a margin stops that far short
+ * of the bottom edge: the sheet sat 12px up on Goals. Unlayered, so it wins. */
+.sheet-scrim,
+.sheet-wrap {
+  margin: 0;
+}
+
 /* No pull-to-refresh behind an open sheet. */
 html:has(.sheet-scrim) {
   overscroll-behavior-y: contain;

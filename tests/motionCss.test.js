@@ -189,6 +189,19 @@ describe('motion CSS', () => {
     expect(filler.top).toBe('calc(100% - 2px)')
   })
 
+  it("a parent's spacing utility cannot move the sheet off the viewport edge", () => {
+    // Sheet renders in place, so a caller's `space-y-3` parent gives its
+    // fixed scrim and wrap a 12px bottom margin, and `inset-0` plus a margin
+    // ends 12px short of the bottom. An unlayered rule beats the utility.
+    for (const selector of ['.sheet-scrim', '.sheet-wrap']) {
+      const rules = rulesFor(motion, selector)
+      expect(rules.some((r) => declarations(r.body).margin === '0'), selector).toBe(true)
+    }
+    // Outside any @layer, or the utilities layer would still win.
+    const layered = blocks(css).filter((b) => b.prelude.startsWith('@layer'))
+    for (const layer of layered) expect(layer.body).not.toMatch(/\.sheet-wrap/)
+  })
+
   it('offsets derive from --nav-height', () => {
     const files = [
       'src/components/ui/QuickLog.jsx',
