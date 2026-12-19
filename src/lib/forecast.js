@@ -984,6 +984,12 @@ function snapshotBalance(snapshot, id) {
   return Number.isFinite(value) ? value : null
 }
 
+/** When a snapshot was written, in ms: its `created_at`, else 10:00 UTC the day after its date. */
+function snapshotWrittenAt(snapshot) {
+  const stamped = snapshot.created_at == null ? NaN : Date.parse(snapshot.created_at)
+  return Number.isFinite(stamped) ? stamped : Date.parse(`${addDays(snapshot.snapshot_date, 1)}${SNAPSHOT_WRITE_TIME}`)
+}
+
 /**
  * Whether a balance snapshot can be scored against (D13).
  *
@@ -1028,8 +1034,7 @@ export function closeOfDay(snapshot, rows, ids) {
   }
   if (present.size === 0) return null
 
-  const stamped = snapshot.created_at == null ? NaN : Date.parse(snapshot.created_at)
-  const written = Number.isFinite(stamped) ? stamped : Date.parse(`${addDays(day, 1)}${SNAPSHOT_WRITE_TIME}`)
+  const written = snapshotWrittenAt(snapshot)
   for (const row of rows || []) {
     if (!isValidRow(row) || !(row.transaction_date > day) || !present.has(row.wallet_id)) continue
     // A row with no readable created_at cannot be shown to have been there.
@@ -1324,5 +1329,260 @@ export function buildForecast(input) {
     return forecastFrom(input ?? {})
   } catch (error) {
     return { status: 'error', message: error instanceof Error && error.message ? error.message : String(error) }
+  }
+}
+
+// ───────────────────────────────────────────────────────────────
+// Backtest and gate
+// ───────────────────────────────────────────────────────────────
+
+/** An origin with no usable snapshot may move back this many days to find one. */
+const BACKTEST_ORIGIN_SHIFT_DAYS = 2
+/** A window is scored only when this share of its days has a balance to compare with. */
+const BACKTEST_MIN_DAYS_SHARE = 0.8
+/** One of its last few days has to be among them, or its end is not scored at all. */
+const BACKTEST_END_DAYS = 3
+/** Balances are in kobo; a difference under half of one is arithmetic, not money. */
+const HALF_KOBO = 0.005
+
+function median(values) {
+  if (values.length === 0) return null
+  const sorted = [...values].sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid]
+}
+
+/** The smallest of these `{date, value}` points; the earliest wins a tie. */
+function lowestPoint(points) {
+  return points.reduce((best, p) => (best === null || p.value < best.value ? p : best), null)
+}
+
+/** One window: the forecast as it would have stood at the close of its origin, against what the balances then did. */
+function backtestWindow({ first, windowDays, usable, snapshots, rows, liquidWallets, coveredFrom }) {
+  const unscored = (origin, reason, known = {}) => ({
+    origin,
+    end: addDays(origin, windowDays),
+    valid: false,
+    reason,
+    startBalance: null,
+    daysCompared: 0,
+    predictedLow: null,
+    actualLow: null,
+    lowError: null,
+    lowErrorDays: null,
+    endError: null,
+    endErrorDays: null,
+    bandHit: null,
+    scaleDaily: null,
+    ...known,
+  })
+
+  let origin = null
+  for (let shift = 0; shift <= BACKTEST_ORIGIN_SHIFT_DAYS && origin === null; shift++) {
+    const candidate = addDays(first, -shift)
+    if (usable.has(candidate)) origin = candidate
+  }
+  if (origin === null) return unscored(first, 'no_snapshot')
+  const snapshot = usable.get(origin)
+  const end = addDays(origin, windowDays)
+
+  // The wallets of the window are the liquid ones the snapshot held that day:
+  // one opened since is not in it, one deactivated since still is.
+  const held = liquidWallets.filter((w) => snapshotBalance(snapshot, w.id) !== null)
+  if (held.length === 0) return unscored(origin, 'no_wallets')
+  const ids = new Set(held.map((w) => w.id))
+  const cashIds = new Set(held.filter((w) => w.type === 'cash').map((w) => w.id))
+
+  // The read was cut short and does not reach back a whole baseline before this origin.
+  if (isYmd(coveredFrom) && addDays(origin, -BASELINE_DAYS) < coveredFrom) return unscored(origin, 'truncated')
+
+  // What the app knew then: rows dated up to the origin that were already in
+  // the ledger when its snapshot was written. A row with no created_at is
+  // taken to have been there.
+  const written = snapshotWrittenAt(snapshot)
+  const known = rows.filter((t) => t.transaction_date <= origin && !(Date.parse(t.created_at) >= written))
+  const startBalance = closeOfDay(snapshot, rows, ids)
+  const fc = buildForecast({ mode: 'replay', today: origin, startBalance, liquidIds: ids, cashIds, transactions: known, horizonDays: windowDays })
+  if (fc.status !== 'ok') return unscored(origin, 'history', { startBalance })
+
+  // What happened: the recorded closes, with the owner's own moves to and
+  // from savings put back, because those are not predicted (D8).
+  const lastLeg = addDays(end, 1)
+  const moves = prepareRows(rows.filter((t) => t.transaction_date <= lastLeg), { liquidIds: ids, cashIds })
+    .ownMoves.filter((move) => move.date > origin)
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+  const closes = liquidHistory(snapshots, ids, { from: addDays(origin, 1), to: end, rows, strict: true })
+
+  const compared = []
+  let moved = 0
+  let next = 0
+  closes.forEach((close, index) => {
+    while (next < moves.length && moves[next].date <= close.date) moved += moves[next++].signed
+    const day = fc.days[index + 1]
+    if (close.value === null || !day || day.date !== close.date) return
+    compared.push({ i: index + 1, date: close.date, value: day.value, low: day.low, high: day.high, actual: close.value - moved })
+  })
+
+  const daysCompared = compared.length
+  const reachesEnd = compared.some((c) => c.i > windowDays - BACKTEST_END_DAYS)
+  if (daysCompared < BACKTEST_MIN_DAYS_SHARE * windowDays || !reachesEnd) return unscored(origin, 'gaps', { startBalance, daysCompared })
+
+  const predictedLow = lowestPoint(compared.map((c) => ({ date: c.date, value: c.value })))
+  const actualLow = lowestPoint(compared.map((c) => ({ date: c.date, value: c.actual })))
+  const last = compared[daysCompared - 1]
+  // Positive: the forecast ran high (it promised more than there was).
+  const lowError = predictedLow.value - actualLow.value
+  const endError = last.value - last.actual
+  const scaleDaily = Math.max(fc.baseline.typical, 1)
+  const inBand = compared.filter((c) => c.actual >= c.low - HALF_KOBO && c.actual <= c.high + HALF_KOBO).length
+
+  return {
+    origin,
+    end,
+    valid: true,
+    startBalance,
+    daysCompared,
+    predictedLow,
+    actualLow,
+    lowError,
+    lowErrorDays: Math.abs(lowError) / scaleDaily,
+    endError,
+    endErrorDays: Math.abs(endError) / scaleDaily,
+    bandHit: inBand / daysCompared,
+    scaleDaily,
+  }
+}
+
+/**
+ * How far off the forecast would have been, replayed over the stored daily
+ * balances (D12): non-overlapping windows whose origins lie 31, 61 and 91
+ * days back. For each, the forecast is rebuilt from what the app knew at the
+ * close of the origin day and compared, day by day, with the closes that
+ * followed.
+ *
+ * Rows that reach the ledger days after their date still blur the actual
+ * closes of those days. That is not corrected: a balance follows what the
+ * bank alert stated, and deciding which late row it already held would be a
+ * guess.
+ *
+ * @param {{today: string, wallets: object[], transactions: object[], snapshots: object[], coveredFrom?: string|null,
+ *   windows?: number, windowDays?: number}} input - `coveredFrom`: the earliest date read when the ledger read was cut short
+ * @returns {{windows: Array<{origin: string, end: string, valid: boolean, reason?: 'no_snapshot'|'no_wallets'|'history'|'gaps'|'truncated',
+ *     startBalance: number|null, daysCompared: number, predictedLow: {date, value}|null, actualLow: {date, value}|null,
+ *     lowError: number|null, lowErrorDays: number|null, endError: number|null, endErrorDays: number|null,
+ *     bandHit: number|null, scaleDaily: number|null}>,
+ *   valid: number, medianLowError: number|null, medianEndError: number|null, medianLowErrorDays: number|null,
+ *   worstLowErrorDays: number|null, bias: number|null, biasDays: number|null, bandHit: number|null, snapshotDays: number}}
+ *   errors are forecast minus actual; the aggregates are null when no window is valid
+ */
+export function backtestForecast({
+  today,
+  wallets,
+  transactions,
+  snapshots,
+  coveredFrom = null,
+  windows = BACKTEST_WINDOWS,
+  windowDays = BACKTEST_WINDOW_DAYS,
+} = {}) {
+  const usable = new Map()
+  for (const snapshot of list(snapshots)) {
+    if (snapshotUsable(snapshot)) usable.set(snapshot.snapshot_date, snapshot)
+  }
+  const result = {
+    windows: [],
+    valid: 0,
+    medianLowError: null,
+    medianEndError: null,
+    medianLowErrorDays: null,
+    worstLowErrorDays: null,
+    bias: null,
+    biasDays: null,
+    bandHit: null,
+    snapshotDays: usable.size,
+  }
+  const length = Math.floor(Number(windowDays))
+  if (!isYmd(today) || !(length >= 1)) return result
+
+  const rows = list(transactions).filter((t) => t && typeof t === 'object' && isYmd(t.transaction_date))
+  const liquidWallets = list(wallets).filter((w) => w && typeof w === 'object' && w.id != null && LIQUID_TYPES.includes(w.type))
+  const count = Math.max(0, Math.floor(Number(windows)) || 0)
+  for (let j = 1; j <= count; j++) {
+    result.windows.push(
+      backtestWindow({ first: addDays(today, -(1 + j * length)), windowDays: length, usable, snapshots: list(snapshots), rows, liquidWallets, coveredFrom }),
+    )
+  }
+
+  const scored = result.windows.filter((w) => w.valid)
+  result.valid = scored.length
+  if (scored.length > 0) {
+    result.medianLowError = median(scored.map((w) => Math.abs(w.lowError)))
+    result.medianEndError = median(scored.map((w) => Math.abs(w.endError)))
+    result.medianLowErrorDays = median(scored.map((w) => w.lowErrorDays))
+    result.worstLowErrorDays = Math.max(...scored.map((w) => w.lowErrorDays))
+    result.bias = median(scored.map((w) => w.lowError))
+    result.biasDays = Math.abs(result.bias) / median(scored.map((w) => w.scaleDaily))
+    result.bandHit = scored.reduce((sum, w) => sum + w.bandHit, 0) / scored.length
+  }
+  return result
+}
+
+/**
+ * Whether the forecast has earned being shown beyond its own panel. Nothing
+ * reads this yet; it is the written threshold for promoting the figure.
+ *
+ * @param {object} backtest - from backtestForecast
+ * @param {{unreviewed?: {share: number}}} quality - from buildForecast
+ * @param {typeof FORECAST_GATE} [gate]
+ * @returns {{passed: boolean, reasons: string[]}} plain sentences, in a fixed order; passed when there are none
+ */
+export function forecastGate(backtest, quality, gate = FORECAST_GATE) {
+  const reasons = []
+  const number = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null)
+  const percent = (share) => Math.round(share * 100)
+
+  const valid = number(backtest?.valid) ?? 0
+  if (valid < gate.minWindows) reasons.push(`checked against ${valid} of ${gate.minWindows} months`)
+
+  const medianLow = number(backtest?.medianLowErrorDays)
+  if (medianLow !== null && medianLow > gate.maxMedianLowErrorDays) {
+    reasons.push(`the lowest close was off by ${medianLow.toFixed(1)} days of usual spending (${gate.maxMedianLowErrorDays} or fewer needed)`)
+  }
+
+  const worst = number(backtest?.worstLowErrorDays)
+  if (worst !== null && worst > gate.maxWorstLowErrorDays) reasons.push(`one month was off by ${worst.toFixed(1)} days of usual spending`)
+
+  const biasDays = number(backtest?.biasDays)
+  if (biasDays !== null && biasDays > gate.maxBiasDays) {
+    reasons.push(`it ran ${backtest.bias > 0 ? 'high' : 'low'} by ${biasDays.toFixed(1)} days of usual spending`)
+  }
+
+  const bandHit = number(backtest?.bandHit)
+  if (bandHit !== null && bandHit < gate.minBandHit) {
+    reasons.push(`the usual range held on ${percent(bandHit)}% of days (${percent(gate.minBandHit)}% needed)`)
+  }
+
+  const share = number(quality?.unreviewed?.share)
+  if (share !== null && share > gate.maxUnreviewedShare) reasons.push(`${percent(share)}% of recent spending is unreviewed`)
+
+  return { passed: reasons.length === 0, reasons }
+}
+
+/**
+ * The backtest as the panel words it: not checked yet, checked on one or
+ * two months, or on all three.
+ *
+ * @returns {{kind: 'none'|'partial'|'full', months: number, lowError: number|null, endError: number|null, bias: number|null,
+ *   snapshotDays: number, neededDays: number}} `neededDays`: the daily balances one month's check takes
+ */
+export function describeAccuracy(backtest) {
+  const months = Number(backtest?.valid) || 0
+  return {
+    kind: months === 0 ? 'none' : months < BACKTEST_WINDOWS ? 'partial' : 'full',
+    months,
+    lowError: backtest?.medianLowError ?? null,
+    endError: backtest?.medianEndError ?? null,
+    bias: backtest?.bias ?? null,
+    snapshotDays: Number(backtest?.snapshotDays) || 0,
+    neededDays: BACKTEST_WINDOW_DAYS + 1,
   }
 }
