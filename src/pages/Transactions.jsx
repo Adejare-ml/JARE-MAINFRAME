@@ -1333,7 +1333,7 @@ export default function Transactions() {
       {/* Bulk bar. Sticks above the bottom nav so the count stays visible while
           scrolling to pick more rows. */}
       {selectMode && selectedIds.size > 0 && (
-        <div className="fixed bottom-20 left-0 right-0 z-40 px-4">
+        <div className="fixed bottom-[calc(var(--nav-height)+1.5rem)] left-0 right-0 z-40 px-4">
           <div className="max-w-3xl mx-auto">
             <Panel
               label={`${selectedIds.size} selected`}

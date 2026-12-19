@@ -176,4 +176,19 @@ describe('motion CSS', () => {
     // A descendant rule would cut scroll chaining between a sheet's own scrollers.
     expect(motion).not.toMatch(/\.sheet-surface\s+\*/)
   })
+
+  it('offsets derive from --nav-height', () => {
+    const files = [
+      'src/components/ui/QuickLog.jsx',
+      'src/components/ui/ToastContainer.jsx',
+      'src/components/layout/Layout.jsx',
+      'src/pages/Transactions.jsx',
+    ]
+    for (const file of files) {
+      const source = read(file)
+      expect(source, file).toContain('var(--nav-height)')
+      // The fixed distances these replaced, which ignored the safe-area inset.
+      for (const old of ['bottom-20', 'bottom-36', 'pb-40']) expect(source, `${file} ${old}`).not.toContain(old)
+    }
+  })
 })

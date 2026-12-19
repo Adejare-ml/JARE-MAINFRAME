@@ -308,7 +308,7 @@ export default function QuickLog() {
       <button
         type="button"
         onClick={() => setIsOpen(true)}
-        className="press fixed bottom-20 right-4 lg:bottom-8 lg:right-8 z-40 bg-accent text-on-accent w-14 h-14 rounded-full flex items-center justify-center"
+        className="press fixed bottom-[calc(var(--nav-height)+1.5rem)] right-4 lg:bottom-8 lg:right-8 z-40 bg-accent text-on-accent w-14 h-14 rounded-full flex items-center justify-center"
         aria-label="Quick log"
       >
         <Icon name="plus" size={26} />
