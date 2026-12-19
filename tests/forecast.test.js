@@ -35,6 +35,11 @@ import {
   settledThrough,
   findSettlingRow,
   buildEvents,
+  chooseHorizon,
+  projectBalance,
+  lowPoint,
+  firstBelowZero,
+  dailyAllowance,
 } from '../src/lib/forecast.js'
 import { addDays } from '../src/lib/dayMath.js'
 import { detectRecurring } from '../src/lib/recurring.js'
@@ -1176,5 +1181,385 @@ describe('buildEvents', () => {
     expect(buildEvents().events).toEqual([])
     expect(buildEvents({ today: 'x', to: 'y' }).events).toEqual([])
     expect(buildEvents({ today, to, bills: [null, {}], incomes: [null, {}], debts: [null], goals: [null], pin: { date: 'soon' } }).events).toEqual([])
+  })
+})
+
+describe('chooseHorizon', () => {
+  const today = '2026-12-18'
+
+  it('runs a week past the arrival: in 9 days gives 16', () => {
+    expect(chooseHorizon({ today, arrivalDate: '2026-12-27' })).toEqual({ days: 16, end: '2027-01-03', mode: 'arrival' })
+  })
+
+  it('is never shorter than two weeks: arrival in 3 days gives 14', () => {
+    expect(chooseHorizon({ today, arrivalDate: '2026-12-21' })).toEqual({ days: 14, end: '2027-01-01', mode: 'arrival' })
+    expect(chooseHorizon({ today, arrivalDate: today })).toEqual({ days: 14, end: '2027-01-01', mode: 'arrival' })
+  })
+
+  it('arrival in 36 days gives 43, and 38 days is the last one looked at', () => {
+    expect(chooseHorizon({ today, arrivalDate: '2027-01-23' })).toEqual({ days: 43, end: '2027-01-30', mode: 'arrival' })
+    expect(chooseHorizon({ today, arrivalDate: '2027-01-25' })).toEqual({ days: 45, end: '2027-02-01', mode: 'arrival' })
+  })
+
+  it('an arrival in 40 days, or in the past, is ignored', () => {
+    expect(chooseHorizon({ today, arrivalDate: '2027-01-27' }).mode).toBe('monthEnd')
+    expect(chooseHorizon({ today, arrivalDate: '2027-01-26' }).mode).toBe('monthEnd')
+    expect(chooseHorizon({ today, arrivalDate: '2026-12-17' }).mode).toBe('monthEnd')
+    expect(chooseHorizon({ today, arrivalDate: 'soon' }).mode).toBe('monthEnd')
+  })
+
+  it('18 Dec with no arrival gives 13 days to 31 Dec', () => {
+    expect(chooseHorizon({ today, arrivalDate: null })).toEqual({ days: 13, end: '2026-12-31', mode: 'monthEnd' })
+    expect(chooseHorizon({ today })).toEqual({ days: 13, end: '2026-12-31', mode: 'monthEnd' })
+    expect(chooseHorizon({ today: '2026-12-21' })).toEqual({ days: 10, end: '2026-12-31', mode: 'monthEnd' })
+    expect(chooseHorizon({ today: '2026-12-01' })).toEqual({ days: 30, end: '2026-12-31', mode: 'monthEnd' })
+  })
+
+  it('25 Dec gives 30 days: the month end is too close to be a horizon', () => {
+    expect(chooseHorizon({ today: '2026-12-25' })).toEqual({ days: 30, end: '2027-01-24', mode: 'days30' })
+    expect(chooseHorizon({ today: '2026-12-22' })).toEqual({ days: 30, end: '2027-01-21', mode: 'days30' })
+    expect(chooseHorizon({ today: '2026-12-31' })).toEqual({ days: 30, end: '2027-01-30', mode: 'days30' })
+  })
+})
+
+/** The spec's worked example: Friday 18 Dec 2026, salary on the 27th. */
+const EXAMPLE = {
+  today: '2026-12-18',
+  startBalance: 212860,
+  typicalDaily: 9000,
+  sd: 4000,
+  horizonDays: 16,
+  horizonEnd: '2027-01-03',
+}
+const DSTV = { id: 'bill:dstv', date: '2026-12-20', amount: 15700, direction: 'out', kind: 'bill', label: 'DSTV', bankDate: null }
+const LANDLORD = { id: 'bill:landlord', date: '2026-12-24', amount: 52000, direction: 'out', kind: 'bill', label: 'Landlord', bankDate: null }
+const HALDEN = { id: 'income:halden', date: '2026-12-27', amount: 420000, direction: 'in', kind: 'income', label: 'Halden Ltd', bankDate: '2026-12-27' }
+const GOAL = { id: 'goal:g1', date: '2026-12-28', amount: 20000, direction: 'out', kind: 'goal', label: 'Emergency fund', bankDate: null }
+const EXAMPLE_EVENTS = [DSTV, LANDLORD, HALDEN, GOAL]
+const projectExample = (over = {}) =>
+  projectBalance({
+    startBalance: EXAMPLE.startBalance,
+    today: EXAMPLE.today,
+    horizonDays: EXAMPLE.horizonDays,
+    events: EXAMPLE_EVENTS,
+    typicalDaily: EXAMPLE.typicalDaily,
+    sd: EXAMPLE.sd,
+    ...over,
+  })
+const onDate = (days, date) => days.find((d) => d.date === date)
+
+describe('projectBalance', () => {
+  it('the worked example (live defaults)', () => {
+    const days = projectExample()
+    expect(days).toHaveLength(17)
+    expect(days.map((d) => d.i)).toEqual(Array.from({ length: 17 }, (_, i) => i))
+    expect(days[0].date).toBe('2026-12-18')
+    expect(days[16].date).toBe('2027-01-03')
+
+    const value = (date) => onDate(days, date).value
+    expect(value('2026-12-18')).toBe(203860)
+    expect(value('2026-12-19')).toBe(194860)
+    expect(value('2026-12-20')).toBe(170160)
+    expect(onDate(days, '2026-12-20').pre).toBe(185860)
+    expect(value('2026-12-24')).toBe(82160)
+    expect(value('2026-12-26')).toBe(64160)
+    expect(value('2026-12-27')).toBe(475160)
+    expect(onDate(days, '2026-12-27').pre).toBe(55160)
+    expect(onDate(days, '2026-12-27').trough).toBe(55160)
+    expect(value('2026-12-28')).toBe(446160)
+    expect(value('2027-01-03')).toBe(392160)
+  })
+
+  it('each day carries its own events, and money out lands before money in', () => {
+    const days = projectExample()
+    expect(onDate(days, '2026-12-19')).toMatchObject({ inflow: 0, outflow: 0, events: [] })
+    expect(onDate(days, '2026-12-20')).toMatchObject({ pre: 185860, trough: 170160, value: 170160, inflow: 0, outflow: 15700 })
+    expect(onDate(days, '2026-12-20').events).toEqual([DSTV])
+    expect(onDate(days, '2026-12-27').events).toEqual([HALDEN])
+    expect(onDate(days, '2026-12-27')).toMatchObject({ inflow: 420000, outflow: 0 })
+
+    const sameDay = projectExample({ events: [HALDEN, { ...LANDLORD, date: '2026-12-27' }] })
+    expect(onDate(sameDay, '2026-12-27')).toMatchObject({ pre: 122860, trough: 70860, value: 490860, inflow: 420000, outflow: 52000 })
+  })
+
+  it('the usual range widens with the square root of the days ahead', () => {
+    const days = projectExample()
+    expect(days[0].low).toBe(199860)
+    expect(days[0].high).toBe(207860)
+    expect(days[4].date).toBe('2026-12-22')
+    expect(days[4].low).toBeCloseTo(143215.73, 2)
+    expect(days[4].high).toBeCloseTo(161104.27, 2)
+    for (const d of days) expect(d.high - d.value).toBeCloseTo(4000 * Math.sqrt(d.i + 1), 6)
+    const wide = projectExample({ z: 2 })
+    expect(wide[0].low).toBe(195860)
+  })
+
+  it('with dayZeroSpend 0 and openDays 0, day 0 is the start balance with no range', () => {
+    const days = projectExample({ dayZeroSpend: 0, openDays: 0 })
+    expect(days[0].value).toBe(EXAMPLE.startBalance)
+    expect(days[0].low).toBe(days[0].high)
+    expect(days[0].low).toBe(EXAMPLE.startBalance)
+    expect(days[1].value).toBe(203860)
+  })
+
+  it('a day-zero spend below the usual day is taken as given', () => {
+    const days = projectExample({ dayZeroSpend: 2500, events: [] })
+    expect(days[0].value).toBe(210360)
+    expect(days[1].value).toBe(201360)
+  })
+
+  it('no usual spend and no spread: flat, with no range', () => {
+    const days = projectBalance({ startBalance: 5000, today: '2026-12-18', horizonDays: 3, events: [], typicalDaily: 0, sd: 0 })
+    expect(days.map((d) => [d.value, d.low, d.high])).toEqual([
+      [5000, 5000, 5000],
+      [5000, 5000, 5000],
+      [5000, 5000, 5000],
+      [5000, 5000, 5000],
+    ])
+  })
+
+  it('a negative start balance still projects', () => {
+    const days = projectBalance({ startBalance: -4000, today: '2026-12-18', horizonDays: 2, events: [], typicalDaily: 1000, sd: 0 })
+    expect(days.map((d) => d.value)).toEqual([-5000, -6000, -7000])
+  })
+
+  it('events outside the horizon are ignored, and junk gives []', () => {
+    const days = projectExample({ horizonDays: 1 })
+    expect(days).toHaveLength(2)
+    expect(days.flatMap((d) => d.events)).toEqual([])
+    expect(projectBalance({ startBalance: 1, today: 'x', horizonDays: 3 })).toEqual([])
+    expect(projectBalance({ startBalance: 1, today: '2026-12-18', horizonDays: -1 })).toEqual([])
+    expect(projectBalance({ startBalance: 1, today: '2026-12-18' })).toEqual([])
+    expect(projectBalance()).toEqual([])
+    expect(projectBalance({ startBalance: 1, today: '2026-12-18', horizonDays: 0, events: [null, {}] })).toHaveLength(1)
+  })
+})
+
+describe('a live forecast equals a replay from the day before', () => {
+  const liveFrom18 = () => projectBalance({ startBalance: 100000, today: '2026-12-18', horizonDays: 5, events: [], typicalDaily: 9000, sd: 4000 })
+  const replayFrom17 = () =>
+    projectBalance({
+      startBalance: 100000,
+      today: '2026-12-17',
+      horizonDays: 6,
+      events: [],
+      typicalDaily: 9000,
+      sd: 4000,
+      dayZeroSpend: 0,
+      openDays: 0,
+    })
+
+  it('live from 18 Dec', () => {
+    const live = liveFrom18()
+    expect(live[0]).toMatchObject({ date: '2026-12-18', value: 91000, low: 87000, high: 95000 })
+    expect(onDate(live, '2026-12-23').value).toBe(46000)
+  })
+
+  it('replay from 17 Dec gives the same values and ranges on the same dates', () => {
+    const replay = replayFrom17()
+    expect(replay[0]).toMatchObject({ date: '2026-12-17', value: 100000, low: 100000, high: 100000 })
+    const brief = (d) => [d.date, d.value, d.low, d.high]
+    expect(replay.slice(1).map(brief)).toEqual(liveFrom18().map(brief))
+  })
+
+  it('holds with dated events too', () => {
+    const events = [DSTV, HALDEN]
+    const a = projectBalance({ startBalance: 100000, today: '2026-12-18', horizonDays: 12, events, typicalDaily: 9000, sd: 4000 })
+    const b = projectBalance({ startBalance: 100000, today: '2026-12-17', horizonDays: 13, events, typicalDaily: 9000, sd: 4000, dayZeroSpend: 0, openDays: 0 })
+    const brief = (d) => [d.date, d.pre, d.trough, d.value, d.low, d.high]
+    expect(b.slice(1).map(brief)).toEqual(a.map(brief))
+  })
+})
+
+describe('lowPoint', () => {
+  it('on the example is the morning the salary lands', () => {
+    expect(lowPoint(projectExample())).toEqual({ date: '2026-12-27', value: 55160, i: 9, beforeInflow: true })
+  })
+
+  it('the band low is the trough less that day\'s spread, at its own minimum', () => {
+    const low = lowPoint(projectExample(), { band: true })
+    expect(low.date).toBe('2026-12-27')
+    expect(low.i).toBe(9)
+    expect(low.value).toBeCloseTo(42510.89, 2)
+    expect(low.beforeInflow).toBe(true)
+
+    // A slow decline with a wide spread: the band can bottom out later than the line does.
+    const days = projectBalance({ startBalance: 10000, today: '2026-12-18', horizonDays: 6, events: [{ ...HALDEN, date: '2026-12-20', amount: 500 }], typicalDaily: 100, sd: 3000 })
+    expect(lowPoint(days).date).toBe('2026-12-20')
+    expect(lowPoint(days, { band: true }).date).toBe('2026-12-24')
+  })
+
+  it('the earliest day wins a tie', () => {
+    const events = [{ ...HALDEN, date: '2026-12-20', amount: 9000 }, { ...HALDEN, date: '2026-12-21', amount: 9000 }]
+    const days = projectBalance({ startBalance: 50000, today: '2026-12-18', horizonDays: 3, events, typicalDaily: 9000, sd: 0 })
+    expect(days.map((d) => d.trough)).toEqual([41000, 32000, 23000, 23000])
+    expect(lowPoint(days)).toEqual({ date: '2026-12-20', value: 23000, i: 2, beforeInflow: true })
+  })
+
+  it('with no inflow it is the last day', () => {
+    const days = projectExample({ events: [DSTV, LANDLORD] })
+    expect(lowPoint(days)).toEqual({ date: '2027-01-03', value: 212860 - 17 * 9000 - 67700, i: 16, beforeInflow: false })
+  })
+
+  it('no days gives null', () => {
+    expect(lowPoint([])).toBeNull()
+    expect(lowPoint(null)).toBeNull()
+    expect(lowPoint([], { band: true })).toBeNull()
+  })
+})
+
+describe('firstBelowZero', () => {
+  it('is null when the balance never goes below zero', () => {
+    expect(firstBelowZero(projectExample())).toBeNull()
+    expect(firstBelowZero([])).toBeNull()
+    expect(firstBelowZero(null)).toBeNull()
+    // Exactly zero is not below zero.
+    const days = projectBalance({ startBalance: 27000, today: '2026-12-18', horizonDays: 2, events: [], typicalDaily: 9000, sd: 0 })
+    expect(days[2].trough).toBe(0)
+    expect(firstBelowZero(days)).toBeNull()
+  })
+
+  it('is the first date otherwise, even when money arrives later that day', () => {
+    const days = projectExample({ startBalance: 150000 })
+    // 150,000 less eight days at 9,000 and the two bills is 10,300 on the 25th and 1,300 on the 26th.
+    expect(firstBelowZero(days)).toEqual({ date: '2026-12-27', value: -7700, i: 9 })
+    const deeper = projectExample({ startBalance: 100000 })
+    expect(firstBelowZero(deeper)).toEqual({ date: '2026-12-24', value: -30700, i: 6 })
+  })
+})
+
+describe('dailyAllowance', () => {
+  const allow = (events, over = {}) =>
+    dailyAllowance({
+      startBalance: EXAMPLE.startBalance,
+      today: EXAMPLE.today,
+      events,
+      horizonEnd: EXAMPLE.horizonEnd,
+      typicalDaily: EXAMPLE.typicalDaily,
+      ...over,
+    })
+
+  it('on the example: what can be spent each day until the salary lands', () => {
+    expect(allow(EXAMPLE_EVENTS)).toEqual({
+      perDay: 14516,
+      days: 10,
+      until: '2026-12-27',
+      untilKind: 'income',
+      untilEvent: HALDEN,
+      committed: 67700,
+      short: false,
+      shortBy: 0,
+      tight: false,
+      lastsUntil: null,
+    })
+  })
+
+  it('headline and chart agree: spending exactly the allowance puts the trough at the binding date at zero', () => {
+    const { perDay, until } = allow(EXAMPLE_EVENTS)
+    const days = projectExample({ typicalDaily: perDay, dayZeroSpend: perDay })
+    expect(onDate(days, until).trough).toBe(0)
+    expect(lowPoint(days)).toMatchObject({ date: until, value: 0 })
+    expect(firstBelowZero(days)).toBeNull()
+  })
+
+  it('income that has come up to two days late is counted on from then', () => {
+    const late = EXAMPLE_EVENTS.map((e) => (e === HALDEN ? { ...HALDEN, bankDate: '2026-12-29' } : e))
+    expect(allow(late)).toMatchObject({ perDay: 10430, days: 12, until: '2026-12-29', untilKind: 'income', committed: 87700, short: false })
+  })
+
+  it('a small credit before the salary is a checkpoint only: the salary date still binds', () => {
+    const small = { id: 'income:gig', date: '2026-12-20', amount: 6000, direction: 'in', kind: 'income', label: 'Gig', bankDate: '2026-12-20' }
+    const out = allow([small, ...EXAMPLE_EVENTS])
+    expect(out.until).toBe('2026-12-27')
+    expect(out.perDay).toBe(15116)
+    expect(out.untilEvent).toBe(HALDEN)
+  })
+
+  it('income that is already late is not counted on: the horizon end binds', () => {
+    const late = EXAMPLE_EVENTS.map((e) => (e === HALDEN ? { ...HALDEN, date: '2026-12-19', bankDate: null } : e))
+    expect(allow(late)).toEqual({
+      perDay: 7362,
+      days: 17,
+      until: '2027-01-03',
+      untilKind: 'end',
+      untilEvent: null,
+      committed: 87700,
+      short: false,
+      shortBy: 0,
+      tight: true,
+      // 212,860 - 87,700 = 125,160 without Halden's 420,000: thirteen usual days.
+      lastsUntil: '2026-12-30',
+    })
+  })
+
+  it('committed above the balance gives perDay 0, short and shortBy', () => {
+    expect(allow(EXAMPLE_EVENTS, { startBalance: 50000 })).toMatchObject({
+      perDay: 0,
+      days: 10,
+      until: '2026-12-27',
+      committed: 67700,
+      short: true,
+      shortBy: 17700,
+      tight: false,
+    })
+  })
+
+  it('a negative start balance is short from today', () => {
+    expect(allow([], { startBalance: -5000 })).toMatchObject({ perDay: 0, short: true, shortBy: 5000, untilKind: 'end', lastsUntil: null })
+  })
+
+  it('perDay below the usual day is tight', () => {
+    expect(allow(EXAMPLE_EVENTS, { startBalance: 150000 })).toMatchObject({ perDay: 8230, short: false, tight: true })
+    expect(allow(EXAMPLE_EVENTS, { startBalance: 157700 })).toMatchObject({ perDay: 9000, short: false, tight: false })
+  })
+
+  it('a payout that binds says so', () => {
+    const payout = { id: 'payout:ajo1', date: '2026-12-22', amount: 300000, direction: 'in', kind: 'payout', label: 'Mama Tolu payout', bankDate: '2026-12-22' }
+    const out = allow([payout, DSTV], { startBalance: 40000 })
+    expect(out).toMatchObject({ perDay: 4860, days: 5, until: '2026-12-22', untilKind: 'payout', committed: 15700 })
+    expect(out.untilEvent).toBe(payout)
+  })
+
+  it('with no inflow untilKind is end and lastsUntil is start divided by typical days from today', () => {
+    const out = allow([], { startBalance: 90000, horizonEnd: '2026-12-31' })
+    expect(out).toEqual({
+      perDay: 6428,
+      days: 14,
+      until: '2026-12-31',
+      untilKind: 'end',
+      untilEvent: null,
+      committed: 0,
+      short: false,
+      shortBy: 0,
+      tight: true,
+      // Ten days at 9,000, today included: 18 to 27 Dec.
+      lastsUntil: '2026-12-27',
+    })
+    // Payments due before the end come off first.
+    expect(allow([DSTV, LANDLORD], { startBalance: 90000, horizonEnd: '2026-12-31' }).lastsUntil).toBe('2026-12-19')
+  })
+
+  it('lastsUntil is null when it would be before today, more than a year out, or there is no usual day', () => {
+    expect(allow([], { startBalance: 5000 }).lastsUntil).toBeNull()
+    expect(allow([], { startBalance: 9000 }).lastsUntil).toBe('2026-12-18')
+    expect(allow([], { startBalance: 9000 * 366 }).lastsUntil).toBe('2027-12-18')
+    expect(allow([], { startBalance: 9000 * 367 }).lastsUntil).toBeNull()
+    expect(allow([], { startBalance: 90000, typicalDaily: 0 }).lastsUntil).toBeNull()
+    expect(allow(EXAMPLE_EVENTS).lastsUntil).toBeNull()
+  })
+
+  it('money counted on after the horizon, and events outside it, change nothing', () => {
+    const beyond = { ...HALDEN, date: '2027-01-02', bankDate: '2027-01-05' }
+    const past = { ...LANDLORD, date: '2026-12-17' }
+    const after = { ...LANDLORD, date: '2027-01-04' }
+    expect(allow([DSTV, beyond, past, after])).toMatchObject({ until: '2027-01-03', untilKind: 'end', committed: 15700, perDay: Math.floor((212860 - 15700) / 17) })
+  })
+
+  it('junk gives a zero allowance and does not throw', () => {
+    const zero = { perDay: 0, days: 0, until: null, untilKind: 'end', untilEvent: null, committed: 0, short: false, shortBy: 0, tight: false, lastsUntil: null }
+    expect(dailyAllowance()).toEqual(zero)
+    expect(dailyAllowance({ startBalance: 1000, today: 'x', horizonEnd: 'y', events: [] })).toEqual(zero)
+    expect(dailyAllowance({ startBalance: 1000, today: '2026-12-18', horizonEnd: '2026-12-17', events: [] })).toEqual(zero)
+    expect(allow([null, {}, { direction: 'in', amount: 5 }]).perDay).toBe(Math.floor(212860 / 17))
   })
 })

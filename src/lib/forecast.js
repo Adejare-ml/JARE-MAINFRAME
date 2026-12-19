@@ -17,7 +17,7 @@
  * the caller says what today is.
  */
 
-import { isYmd, dayNumber, addDays, diffDays, addMonthsClamped } from './dayMath.js'
+import { isYmd, dayNumber, addDays, diffDays, monthEnd, addMonthsClamped } from './dayMath.js'
 import { TRANSFER_CATEGORIES } from './summary.js'
 import { excludeRefunded } from './refunds.js'
 import { SLACK_DAYS, billKey, payeeKey, scheduleOccurrences } from './schedule.js'
@@ -781,4 +781,185 @@ export function buildEvents({
   }
 
   return { events, settledRowIds, notCounted }
+}
+
+// ───────────────────────────────────────────────────────────────
+// Projection and allowance
+// ───────────────────────────────────────────────────────────────
+
+/** A projection never runs longer than this, whatever it is asked for. */
+const MAX_PROJECTION_DAYS = 400
+/** A "this would last to" date further out than this says nothing useful. */
+const LASTS_UNTIL_MAX_DAYS = 365
+
+const sumAmounts = (events) => events.reduce((sum, e) => sum + (Number(e.amount) || 0), 0)
+
+/**
+ * How far ahead to look. A week past the main arrival when one is in sight
+ * (never under two weeks or over 45 days); otherwise to the end of the month,
+ * or 30 days when the month end is too close to be worth a forecast.
+ *
+ * @param {{today: string, arrivalDate?: string|null}} input
+ * @returns {{days: number, end: string, mode: 'arrival'|'monthEnd'|'days30'}}
+ */
+export function chooseHorizon({ today, arrivalDate = null } = {}) {
+  const until = isYmd(arrivalDate) ? diffDays(today, arrivalDate) : NaN
+  if (until >= 0 && until <= ARRIVAL_LOOKAHEAD_DAYS) {
+    const days = Math.min(HORIZON_MAX_DAYS, Math.max(HORIZON_MIN_DAYS, until + HORIZON_AFTER_ARRIVAL_DAYS))
+    return { days, end: addDays(today, days), mode: 'arrival' }
+  }
+  const end = monthEnd(today)
+  const toMonthEnd = diffDays(today, end)
+  if (toMonthEnd >= FALLBACK_MONTH_END_MIN_DAYS) return { days: toMonthEnd, end, mode: 'monthEnd' }
+  return { days: FALLBACK_DAYS, end: addDays(today, FALLBACK_DAYS), mode: 'days30' }
+}
+
+/**
+ * The covered balance day by day (D9), as end-of-day values with day 0 = today.
+ *
+ * Each day: a usual day's spending comes off first (`pre`), then dated money
+ * out (`trough`, the lowest the day gets), then dated money in (`value`, the
+ * close). The usual range around the close widens with the square root of
+ * the days not yet booked.
+ *
+ * Live, today is a spending day (`dayZeroSpend`, by default a whole usual
+ * day) and one day is already open. A replay starts from a closed day:
+ * `dayZeroSpend: 0, openDays: 0`.
+ *
+ * @param {{startBalance: number, today: string, horizonDays: number, events?: object[], typicalDaily: number, sd: number,
+ *   dayZeroSpend?: number, openDays?: number, z?: number}} input
+ * @returns {Array<{i: number, date: string, pre: number, trough: number, value: number, low: number, high: number,
+ *   inflow: number, outflow: number, events: object[]}>} horizonDays + 1 entries
+ */
+export function projectBalance({
+  startBalance,
+  today,
+  horizonDays,
+  events = [],
+  typicalDaily,
+  sd,
+  dayZeroSpend = typicalDaily,
+  openDays = 1,
+  z = BAND_Z,
+} = {}) {
+  if (!isYmd(today) || !Number.isFinite(horizonDays) || horizonDays < 0) return []
+  const length = Math.min(Math.floor(horizonDays), MAX_PROJECTION_DAYS) + 1
+  const typical = Number(typicalDaily) || 0
+  const deviation = Number(sd) || 0
+  const open = Number(openDays) || 0
+
+  const byDate = new Map()
+  for (const event of events || []) {
+    if (!event || !isYmd(event.date)) continue
+    if (!byDate.has(event.date)) byDate.set(event.date, [])
+    byDate.get(event.date).push(event)
+  }
+
+  const days = []
+  let previous = Number(startBalance) || 0
+  for (let i = 0; i < length; i++) {
+    const date = addDays(today, i)
+    const dated = byDate.get(date) || []
+    const outflow = sumAmounts(dated.filter((e) => e.direction === 'out'))
+    const inflow = sumAmounts(dated.filter((e) => e.direction === 'in'))
+    const pre = previous - (i === 0 ? Number(dayZeroSpend) || 0 : typical)
+    // Money out lands before money in: the day's lowest moment is what matters.
+    const trough = pre - outflow
+    const value = trough + inflow
+    const spread = z * deviation * Math.sqrt(i + open)
+    days.push({ i, date, pre, trough, value, low: value - spread, high: value + spread, inflow, outflow, events: dated })
+    previous = value
+  }
+  return days
+}
+
+/**
+ * The lowest moment in the projection (D10): the day with the smallest
+ * trough, the earliest on a tie. With `band`, the lowest the low edge of the
+ * usual range gets, which can be a later day.
+ *
+ * @param {object[]} days - from projectBalance
+ * @param {{band?: boolean}} [options]
+ * @returns {{date: string, value: number, i: number, beforeInflow: boolean}|null}
+ */
+export function lowPoint(days, { band = false } = {}) {
+  let best = null
+  for (const day of days || []) {
+    if (!day) continue
+    const value = band ? day.trough - (day.high - day.value) : day.trough
+    if (best === null || value < best.value) best = { date: day.date, value, i: day.i, beforeInflow: day.inflow > 0 }
+  }
+  return best
+}
+
+/** The first day whose trough is below zero, or null. */
+export function firstBelowZero(days) {
+  for (const day of days || []) {
+    if (day && day.trough < 0) return { date: day.date, value: day.trough, i: day.i }
+  }
+  return null
+}
+
+/**
+ * The most that can be spent each day, today included, without any low point
+ * in the horizon going below zero (D11).
+ *
+ * Every date money is counted on (`bankDate`) is a checkpoint, and so is the
+ * end of the horizon. At a checkpoint the balance, plus money counted on
+ * before that day, less payments due up to and including it, must stretch
+ * over every day from today to it. The tightest checkpoint sets the figure.
+ * Income without a `bankDate` (already late) is never counted on.
+ *
+ * @param {{startBalance: number, today: string, events?: object[], horizonEnd: string, typicalDaily?: number}} input -
+ *   `startBalance` is the recorded balance less what the open days before today are taken to have cost
+ * @returns {{perDay: number, days: number, until: string|null, untilKind: 'income'|'payout'|'end', untilEvent: object|null,
+ *   committed: number, short: boolean, shortBy: number, tight: boolean, lastsUntil: string|null}}
+ */
+export function dailyAllowance({ startBalance, today, events = [], horizonEnd, typicalDaily } = {}) {
+  if (!isYmd(today) || !isYmd(horizonEnd) || horizonEnd < today) {
+    return { perDay: 0, days: 0, until: null, untilKind: 'end', untilEvent: null, committed: 0, short: false, shortBy: 0, tight: false, lastsUntil: null }
+  }
+  const start = Number(startBalance) || 0
+  const typical = Number(typicalDaily) || 0
+  const list = (events || []).filter(Boolean)
+  const inflows = list.filter((e) => e.direction === 'in' && isYmd(e.bankDate) && e.bankDate >= today && e.bankDate <= horizonEnd)
+  const outflows = list.filter((e) => e.direction === 'out' && e.date >= today && e.date <= horizonEnd)
+
+  const checkpoints = [...new Set([...inflows.map((e) => e.bankDate), horizonEnd])].sort()
+  let binding = null
+  for (const date of checkpoints) {
+    const committed = sumAmounts(outflows.filter((e) => e.date <= date))
+    const avail = start + sumAmounts(inflows.filter((e) => e.bankDate < date)) - committed
+    const days = diffDays(today, date) + 1
+    // The earliest checkpoint wins a tie: it is the one the owner meets first.
+    if (binding === null || avail / days < binding.avail / binding.days) binding = { date, days, avail, committed }
+  }
+
+  // The money that ends the wait: the largest inflow counted on that day.
+  const untilEvent = inflows
+    .filter((e) => e.bankDate === binding.date)
+    .reduce((best, e) => (best === null || Number(e.amount) > Number(best.amount) ? e : best), null)
+  const perDay = Math.max(0, Math.floor(binding.avail / binding.days))
+  const short = binding.avail < 0
+
+  // With no money in sight, how long the balance lasts at the usual pace
+  // says more than a per-day figure to an arbitrary date.
+  let lastsUntil = null
+  if (inflows.length === 0 && typical > 0) {
+    const fullDays = Math.floor(Math.max(0, binding.avail) / typical)
+    if (fullDays >= 1 && fullDays - 1 <= LASTS_UNTIL_MAX_DAYS) lastsUntil = addDays(today, fullDays - 1)
+  }
+
+  return {
+    perDay,
+    days: binding.days,
+    until: binding.date,
+    untilKind: untilEvent ? (untilEvent.kind === 'payout' ? 'payout' : 'income') : 'end',
+    untilEvent,
+    committed: binding.committed,
+    short,
+    shortBy: short ? -binding.avail : 0,
+    tight: !short && perDay < typical,
+    lastsUntil,
+  }
 }
