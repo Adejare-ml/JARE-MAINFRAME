@@ -23,6 +23,7 @@ import Skeleton from '../components/ui/Skeleton'
 import { toast } from '../lib/toast'
 import ToastContainer from '../components/ui/ToastContainer'
 import Sheet from '../components/ui/Sheet'
+import KitCharts from './KitCharts'
 
 /**
  * DEV-ONLY: every primitive in every state, at /__kit, no sign-in needed.
@@ -182,6 +183,8 @@ export default function Kit() {
           <p className="type-data text-muted-dim">Data 13 mono · 09:41 · GTBank alert</p>
         </div>
       </Panel>
+
+      <KitCharts />
 
       <Panel label="Glyphs" meta={`${GLYPH_NAMES.length} glyphs`}>
         <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
