@@ -12,6 +12,7 @@ import {
   project,
   rubberBand,
   lockAxis,
+  pointerReleased,
   settleDuration,
   translationOf,
 } from '../src/lib/gesture.js'
@@ -151,6 +152,23 @@ describe('lockAxis', () => {
     expect(lockAxis(4, -12)).toBe('y')
     expect(lockAxis(8, 8)).toBe('y')
     expect(lockAxis(-8, 8)).toBe('y')
+  })
+})
+
+describe('pointerReleased', () => {
+  it('is true only for a move that arrives with no button down', () => {
+    // A mouse or pen moving with nothing pressed: the press ended somewhere
+    // the element could not see it.
+    expect(pointerReleased(0)).toBe(true)
+    // A finger or pen in contact, or the left button held.
+    expect(pointerReleased(1)).toBe(false)
+    // Any other button or combination is still a press.
+    expect(pointerReleased(2)).toBe(false)
+    expect(pointerReleased(5)).toBe(false)
+    // An event that does not say (a synthetic one) is not taken as a release.
+    expect(pointerReleased(undefined)).toBe(false)
+    expect(pointerReleased(null)).toBe(false)
+    expect(pointerReleased(NaN)).toBe(false)
   })
 })
 

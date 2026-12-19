@@ -131,6 +131,24 @@ export function lockAxis(dx, dy, threshold = AXIS_LOCK_PX) {
 }
 
 /**
+ * Did this pointer's press end where the element could not see it?
+ *
+ * A mouse or pen that is pressed on an element, slid off it and released
+ * sends that element no `pointerup` (only a touch is captured by the element
+ * it landed on). The next move it sends over the element then arrives with
+ * no button down, and a gesture still tracking that pointer must drop it
+ * instead of following a hover.
+ *
+ * @param {number} buttons - `PointerEvent.buttons` of a `pointermove`
+ * @returns {boolean} `true` only for exactly `0`; a finger or pen in contact
+ *   and any held mouse button are not zero, and a missing value is not
+ *   taken as a release
+ */
+export function pointerReleased(buttons) {
+  return buttons === 0
+}
+
+/**
  * How long a transition over `distance` should run so that it starts at the
  * speed the finger was moving: the velocity hand-off. `slope` is the
  * easing curve's initial slope, so `slope * distance / duration` is the

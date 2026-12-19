@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
-import { translationOf } from '../../lib/gesture'
+import { pointerReleased, translationOf } from '../../lib/gesture'
 import { haptics } from '../../lib/haptics'
 import { prefersReducedMotion, writeStyles } from '../../lib/motion'
 import { swipeBegin, swipeEnd, swipeMove } from '../../lib/swipeGesture'
@@ -94,6 +94,13 @@ export default function SwipeRow({
   const handlePointerMove = (e) => {
     const state = trackRef.current
     if (!state || e.pointerId !== state.pointerId) return
+    if (pointerReleased(e.buttons)) {
+      // A pen was lifted off the row, so no `pointerup` came here, and this
+      // is the pen hovering back. Without this the row would follow the hover.
+      trackRef.current = null
+      if (state.phase === 'swiping') settle(restOffset, SETTLE)
+      return
+    }
     const slide = e.currentTarget
     const next = swipeMove(
       state,

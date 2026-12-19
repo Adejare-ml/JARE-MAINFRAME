@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { useDismissable } from '../../hooks/useDismissable'
-import { translationOf } from '../../lib/gesture'
+import { pointerReleased, translationOf } from '../../lib/gesture'
 import { haptics } from '../../lib/haptics'
 import { isWideViewport, prefersReducedMotion, writeStyles } from '../../lib/motion'
 import {
@@ -296,6 +296,14 @@ export default function Sheet({
   const handlePointerMove = (e) => {
     const drag = dragRef.current
     if (!drag || e.pointerId !== drag.pointerId) return
+    if (pointerReleased(e.buttons)) {
+      // A mouse or pen was let go off the panel, so no `pointerup` came
+      // here, and this is the pointer hovering back with nothing pressed.
+      // Without this the sheet would follow the hover.
+      dragRef.current = null
+      if (drag.phase === 'dragging') snapBack(SHEET_SNAP_MAX_MS)
+      return
+    }
     const panel = e.currentTarget
     const next = dragMove(
       drag,

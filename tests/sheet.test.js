@@ -143,3 +143,39 @@ describe('caller drag zones', () => {
     expect(count(read('src/components/meals/MealCapture.jsx'))).toBe(0)
   })
 })
+
+/**
+ * A mouse or pen pressed on a drag zone, slid off the panel and released
+ * sends the panel no `pointerup`, and then hovers back with the same pointer
+ * id. Both gesture components must drop the pointer on the first move that
+ * arrives with no button down (`pointerReleased`, tested in
+ * gesture.test.js), before the move is fed to the reducer. There is no DOM
+ * here to hover in, so this pins the guard in the source.
+ */
+describe('a press that ended out of sight', () => {
+  const read = (rel) => readFileSync(fileURLToPath(new URL(`../${rel}`, import.meta.url)), 'utf8')
+
+  /** The body of `const <name> = (e) => { ... }`, up to the next handler. */
+  const handler = (source, name) => {
+    const start = source.indexOf(`const ${name} = (e) => {`)
+    expect(start, name).toBeGreaterThan(-1)
+    const end = source.indexOf('\n  const handle', start + 1)
+    return source.slice(start, end === -1 ? undefined : end)
+  }
+
+  it('Sheet drops the pointer before dragMove sees a move with no button down', () => {
+    const move = handler(read('src/components/ui/Sheet.jsx'), 'handlePointerMove')
+    const guard = move.indexOf('pointerReleased(e.buttons)')
+    expect(guard).toBeGreaterThan(-1)
+    expect(guard).toBeLessThan(move.indexOf('dragMove('))
+    expect(move.slice(guard, move.indexOf('dragMove('))).toContain('dragRef.current = null')
+  })
+
+  it('SwipeRow drops the pointer before swipeMove sees a move with no button down', () => {
+    const move = handler(read('src/components/ui/SwipeRow.jsx'), 'handlePointerMove')
+    const guard = move.indexOf('pointerReleased(e.buttons)')
+    expect(guard).toBeGreaterThan(-1)
+    expect(guard).toBeLessThan(move.indexOf('swipeMove('))
+    expect(move.slice(guard, move.indexOf('swipeMove('))).toContain('trackRef.current = null')
+  })
+})
