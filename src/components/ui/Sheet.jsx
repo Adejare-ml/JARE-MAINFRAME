@@ -207,6 +207,11 @@ export default function Sheet({
   // (`--sheet-kb`, a lift by transform) and how tall the visible part is
   // (`--sheet-vh`, its max height). Set only when the viewport changes, never
   // during a drag.
+  //
+  // Keyed on `closing` as well as `mounted`: the lift is frozen during the
+  // exit, so a sheet reopened by its caller before the exit finished would
+  // otherwise keep a lift measured for a keyboard that has since gone. This
+  // runs after the effect above, so `closingLiveRef` is already current.
   useLayoutEffect(() => {
     if (!mounted) return undefined
     const vv = window.visualViewport
@@ -248,7 +253,7 @@ export default function Sheet({
       vv.removeEventListener('resize', apply)
       vv.removeEventListener('scroll', apply)
     }
-  }, [mounted])
+  }, [mounted, closing])
 
   if (!mounted) return null
   const state = closing ? 'closing' : 'open'
