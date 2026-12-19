@@ -168,7 +168,7 @@ export default function AddFoodSheet({ isOpen, onClose, lib, todayLogs = [], onL
   return (
     <Sheet isOpen={isOpen} onClose={onClose} title={mode === 'save' ? 'New saved meal' : 'Add food'} desktopCenter>
       <div className="px-4 pb-4 pt-1 overflow-y-auto space-y-3">
-        <div className="flex items-center justify-between">
+        <div data-sheet-drag className="flex items-center justify-between">
           <h2 className="text-title text-foreground">{mode === 'save' ? 'New saved meal' : 'Add food'}</h2>
           <IconButton name="close" label="Close" onClick={onClose} className="-mr-3" />
         </div>

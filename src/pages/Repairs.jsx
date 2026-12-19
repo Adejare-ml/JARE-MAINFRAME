@@ -348,7 +348,7 @@ export default function Repairs() {
       {/* Add / Edit */}
       <Sheet isOpen={showModal} onClose={() => setShowModal(false)} title={editing ? 'Edit repair' : 'New repair'} desktopCenter>
         <form onSubmit={handleSave} className={`p-4 space-y-4 overflow-y-auto ${shake ? 'animate-shake' : ''}`}>
-          <div className="flex items-center justify-between gap-3">
+          <div data-sheet-drag className="flex items-center justify-between gap-3">
             <h2 className="text-title text-foreground">{editing ? 'Edit repair' : 'New repair'}</h2>
             <IconButton name="close" label="Close" onClick={() => setShowModal(false)} className="-mr-3" />
           </div>

@@ -522,7 +522,7 @@ export default function Debts() {
         desktopCenter
       >
         <form onSubmit={handleSave} className={`p-4 space-y-4 overflow-y-auto ${shake ? 'animate-shake' : ''}`}>
-          <div className="flex items-center justify-between gap-3">
+          <div data-sheet-drag className="flex items-center justify-between gap-3">
             <h2 className="text-title text-foreground">{editing ? 'Edit debt' : 'New debt'}</h2>
             <IconButton name="close" label="Close" className="-mr-3" onClick={() => setShowModal(false)} />
           </div>

@@ -175,6 +175,16 @@ describe('useDismissable', () => {
     expect(panel.focus).toHaveBeenCalledTimes(1)
   })
 
+  it('focuses the panel without scrolling', () => {
+    fakeEnv()
+    const panel = { focus: vi.fn() }
+    const hook = mountHook()
+    hook.render(true, vi.fn(), { current: panel })
+    // A sheet lifted over the keyboard must not be scrolled into view by its
+    // own focus call.
+    expect(panel.focus).toHaveBeenCalledWith({ preventScroll: true })
+  })
+
   it('returns focus to the opener when it is still in the document, and not when it is gone', () => {
     const present = fakeEnv()
     const first = mountHook()

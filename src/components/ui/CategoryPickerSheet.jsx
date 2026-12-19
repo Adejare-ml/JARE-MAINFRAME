@@ -31,7 +31,7 @@ export default function CategoryPickerSheet({
   return (
     <Sheet isOpen={isOpen} onClose={onClose} title={title} desktopCenter>
       <div className="px-4 pb-4 space-y-3 overflow-y-auto">
-        <div className="flex items-center justify-between -mr-2">
+        <div data-sheet-drag className="flex items-center justify-between -mr-2">
           <h2 className="text-title text-foreground">{title}</h2>
           <IconButton name="close" label="Close" onClick={onClose} />
         </div>

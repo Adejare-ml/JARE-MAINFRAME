@@ -1,10 +1,45 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { useDismissable } from '../../hooks/useDismissable'
+import { translationOf } from '../../lib/gesture'
+import { haptics } from '../../lib/haptics'
+import { isWideViewport, prefersReducedMotion, writeStyles } from '../../lib/motion'
+import {
+  CLEAR_STYLES,
+  DRAG_IGNORE_SELECTOR,
+  SHEET_SNAP_MAX_MS,
+  SHEET_WATCHDOG_MS,
+  dragBegin,
+  dragEnd,
+  dragMove,
+  dragStyles,
+  releaseStyles,
+  sheetAnchor,
+  sheetCanDrag,
+  sheetViewport,
+  sheetWrapClass,
+} from '../../lib/sheetGesture'
 
-/** Drag the panel down this many pixels and releasing dismisses it. */
-const DISMISS_THRESHOLD = 100
-/** Matches --dur-sheet-exit in index.css: how long the exit runs before unmount. */
-const EXIT_MS = 200
+/**
+ * May a press on `target` start a drag of `panel`? Only inside a drag zone
+ * (`data-sheet-drag`: the handle strip, or a caller's title row), never on a
+ * control inside one, so a button's tap is never taken, and never while
+ * anything between the zone and the panel is scrolled, so a title row that
+ * lives inside a scrolled form cannot move the sheet.
+ *
+ * @param {Element} target - the pointerdown target
+ * @param {HTMLElement} panel - the dialog element
+ * @returns {boolean}
+ */
+function startsInDragZone(target, panel) {
+  const zone = target?.closest?.('[data-sheet-drag]')
+  if (!zone || !panel.contains(zone)) return false
+  const control = target.closest(DRAG_IGNORE_SELECTOR)
+  if (control && panel.contains(control)) return false
+  for (let el = zone; el && el !== panel; el = el.parentElement) {
+    if (el.scrollTop > 0) return false
+  }
+  return true
+}
 
 /**
  * A bottom sheet you can back out of.
@@ -32,10 +67,24 @@ const EXIT_MS = 200
  * Both off by default so QuickLog's existing always-bottom-anchored
  * behaviour is unchanged.
  *
- * A drag handle at the top lets a bottom-anchored sheet (`alwaysCenter`
- * false) be swiped down to dismiss, not just tapped away via the backdrop --
- * hidden above `sm:` when `desktopCenter` turns it into a centred card,
- * since dragging a centred dialog down is not the same gesture.
+ * A bottom-anchored sheet (`alwaysCenter` false) follows the finger. A drag
+ * starts on the handle strip or on any row a caller marks `data-sheet-drag`,
+ * tracks 1:1 downward and resists upward, and on release either leaves from
+ * where it is or returns, decided by speed and distance
+ * (src/lib/sheetGesture.js, where every threshold and every inline style
+ * lives as a tested pure function). Nothing is dragged from the scrolling
+ * content, and a `desktopCenter` sheet stops being draggable above `sm:`,
+ * where it is a centred card.
+ *
+ * The drag never sets state: positions are written straight onto the panel
+ * and the scrim, which is why the panel takes no `style` prop. The exit ends
+ * on the panel's own `transitionend`, with a watchdog behind it.
+ *
+ * The sheet also sizes itself to what the on-screen keyboard leaves
+ * (`--sheet-kb`, `--sheet-vh`, read by index.css), for all three shapes.
+ *
+ * `onClose` must close the sheet: the scrim, the back gesture and a
+ * drag-dismiss all assume it.
  *
  * @param {object} props
  * @param {boolean} props.isOpen
@@ -56,33 +105,19 @@ export default function Sheet({
   alwaysCenter = false,
 }) {
   const panelRef = useRef(null)
+  const scrimRef = useRef(null)
+  const wrapRef = useRef(null)
   useDismissable(isOpen, onClose, panelRef)
 
-  // Drag-to-dismiss. Only downward movement is tracked -- this is a bottom
-  // sheet, not a draggable window -- and only far enough past
-  // DISMISS_THRESHOLD actually closes it; anything less snaps back, so a
-  // scroll gesture that starts on the handle by mistake does not close the
-  // sheet on a small, accidental movement.
-  const [dragY, setDragY] = useState(0)
-  const [dragging, setDragging] = useState(false)
-  const dragStartY = useRef(0)
-
-  const handleDragStart = (e) => {
-    setDragging(true)
-    dragStartY.current = e.clientY
-    e.currentTarget.setPointerCapture?.(e.pointerId)
-  }
-  const handleDragMove = (e) => {
-    if (!dragging) return
-    const delta = e.clientY - dragStartY.current
-    if (delta > 0) setDragY(delta)
-  }
-  const handleDragEnd = () => {
-    if (!dragging) return
-    setDragging(false)
-    if (dragY > DISMISS_THRESHOLD) onClose()
-    setDragY(0)
-  }
+  // Everything a drag needs lives in refs: there is no setState while a
+  // finger is down, so a drag never re-renders the sheet's children.
+  const dragRef = useRef(null) // the tracked pointer's DragState, or null
+  const heightRef = useRef(0) // the panel's height, measured at pointer-down
+  const kbRef = useRef(0) // the keyboard lift in px (see the viewport effect)
+  const exitRef = useRef(null) // { duration } when a drag asked for the exit
+  const settlingRef = useRef(false) // a snap-back transition is running
+  const closingLiveRef = useRef(false) // this closing episode has not finished
+  const exitArmedRef = useRef(false) // transitionend may now end the exit
 
   // Stay mounted for the exit: translateY out (or fade, when centred), then
   // unmount. Entry needs no state: `@starting-style` in index.css runs it.
@@ -97,31 +132,254 @@ export default function Sheet({
       setMounted(true)
       setClosing(false)
     } else if (mounted) {
-      const reduce = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-      if (reduce) setMounted(false)
-      else setClosing(true)
+      // Reduced motion closes this way too: the stylesheet fades it out.
+      setClosing(true)
     }
   }
-  useEffect(() => {
-    if (!closing) return undefined
-    const t = setTimeout(() => {
-      setMounted(false)
-      setClosing(false)
-    }, EXIT_MS)
-    return () => clearTimeout(t)
-  }, [closing])
+
+  // Unmount, once per closing episode: `transitionend` and the watchdog can
+  // both arrive, and a second close must still be able to unmount.
+  const finish = useCallback(() => {
+    if (!closingLiveRef.current) return
+    closingLiveRef.current = false
+    setMounted(false)
+    setClosing(false)
+  }, [])
+
+  // The one place an exit starts, and the one place an open sheet is reset.
+  useLayoutEffect(() => {
+    if (!mounted) return undefined
+    const panel = panelRef.current
+    const scrim = scrimRef.current
+
+    if (!closing) {
+      // Open, or reopened by the caller during the exit: hand everything
+      // back to the stylesheet, which reverses from the current position.
+      closingLiveRef.current = false
+      settlingRef.current = false
+      exitRef.current = null
+      writeStyles(panel, CLEAR_STYLES.panel)
+      writeStyles(scrim, CLEAR_STYLES.scrim)
+      return undefined
+    }
+
+    // A close by button, scrim or back during a drag cancels the drag.
+    // Cleared before the capture is released, so the `lostpointercapture`
+    // that follows finds nothing to snap back.
+    const drag = dragRef.current
+    dragRef.current = null
+    if (drag?.phase === 'dragging') {
+      try {
+        panel?.releasePointerCapture?.(drag.pointerId)
+      } catch {
+        // The capture was already gone.
+      }
+    }
+
+    // A drag-dismiss leaves at the speed the finger let go. Any other close
+    // clears the inline styles, so the stylesheet's closing rule runs from
+    // wherever the sheet is on screen right now.
+    const styles = exitRef.current
+      ? releaseStyles({ action: 'dismiss', duration: exitRef.current.duration, reduced: prefersReducedMotion() })
+      : CLEAR_STYLES
+    writeStyles(panel, styles.panel)
+    writeStyles(scrim, styles.scrim)
+
+    // Armed a frame late: the enter transition's own `transitionend` can be
+    // delivered in the frame the close commits, and must not unmount the
+    // sheet before its exit has run.
+    closingLiveRef.current = true
+    exitArmedRef.current = false
+    const frame = requestAnimationFrame(() => {
+      exitArmedRef.current = true
+    })
+    // `transitionend` is the normal way out. The watchdog covers a hidden
+    // tab and an exit with no distance to travel.
+    const watchdog = setTimeout(finish, SHEET_WATCHDOG_MS)
+    return () => {
+      cancelAnimationFrame(frame)
+      clearTimeout(watchdog)
+    }
+  }, [closing, mounted, finish])
+
+  // Keyboard-safe sizing. On Android the keyboard shrinks only the visual
+  // viewport, so the sheet is told how much of the layout viewport is hidden
+  // (`--sheet-kb`, a lift by transform) and how tall the visible part is
+  // (`--sheet-vh`, its max height). Set only when the viewport changes, never
+  // during a drag.
+  useLayoutEffect(() => {
+    if (!mounted) return undefined
+    const vv = window.visualViewport
+    if (!vv) return undefined
+
+    const apply = (e) => {
+      // Frozen during the exit: the panel leaves below the keyboard line it
+      // started above, and the wrap does not jump as the keyboard goes.
+      if (closingLiveRef.current) return
+      const wrap = wrapRef.current
+      if (!wrap) return
+      const v = sheetViewport({
+        innerHeight: window.innerHeight,
+        viewportHeight: vv.height,
+        viewportOffsetTop: vv.offsetTop,
+        scale: vv.scale,
+      })
+      if (!v) return
+      const before = kbRef.current
+      wrap.style.setProperty('--sheet-kb', `${v.inset}px`)
+      wrap.style.setProperty('--sheet-vh', `${v.height}px`)
+      kbRef.current = v.inset
+
+      // The keyboard has just come up: keep the focused field in view. Only
+      // on `resize`; on `scroll` it would fight the user panning.
+      if (e?.type === 'resize' && before === 0 && v.inset > 0) {
+        const panel = panelRef.current
+        const active = document.activeElement
+        if (panel && active && active !== panel && panel.contains(active)) {
+          active.scrollIntoView?.({ block: 'nearest' })
+        }
+      }
+    }
+
+    apply()
+    vv.addEventListener('resize', apply)
+    vv.addEventListener('scroll', apply)
+    return () => {
+      vv.removeEventListener('resize', apply)
+      vv.removeEventListener('scroll', apply)
+    }
+  }, [mounted])
 
   if (!mounted) return null
   const state = closing ? 'closing' : 'open'
-  const centred = alwaysCenter
+  const anchor = sheetAnchor({ alwaysCenter, desktopCenter })
 
-  // A centred dialog is not something you drag down to dismiss -- that
-  // gesture belongs to a sheet anchored to an edge.
-  const draggable = !alwaysCenter
+  /** Return the sheet to rest after a drag that did not dismiss it. */
+  const snapBack = (duration) => {
+    const styles = releaseStyles({ action: 'snap', duration, reduced: prefersReducedMotion() })
+    writeStyles(panelRef.current, styles.panel)
+    writeStyles(scrimRef.current, styles.scrim)
+    // With a transition written, `transitionend` clears the inline styles.
+    settlingRef.current = styles !== CLEAR_STYLES
+  }
+
+  const handlePointerDown = (e) => {
+    // `isPrimary` alone ignores a second finger.
+    if (closing || !e.isPrimary) return
+    if (e.pointerType === 'mouse' && e.button !== 0) return
+    if (!sheetCanDrag({ alwaysCenter, desktopCenter, wide: isWideViewport() })) return
+    const panel = e.currentTarget
+    if (!startsInDragZone(e.target, panel)) return
+
+    // A new primary pointer always replaces old state, so a lost `pointerup`
+    // can never lock the sheet.
+    const old = dragRef.current
+    dragRef.current = null
+    if (old?.phase === 'dragging') {
+      try {
+        panel.releasePointerCapture?.(old.pointerId)
+      } catch {
+        // The capture was already gone.
+      }
+    }
+
+    dragRef.current = dragBegin({ x: e.clientX, y: e.clientY, t: e.timeStamp, pointerId: e.pointerId })
+    heightRef.current = panel.getBoundingClientRect().height
+    // No preventDefault: a press that turns out to be a tap must still click.
+  }
+
+  const handlePointerMove = (e) => {
+    const drag = dragRef.current
+    if (!drag || e.pointerId !== drag.pointerId) return
+    const panel = e.currentTarget
+    const next = dragMove(
+      drag,
+      { x: e.clientX, y: e.clientY, t: e.timeStamp },
+      // Read once, at the claim: a sheet caught mid-animation is picked up
+      // from where it is.
+      () => translationOf(getComputedStyle(panel).transform).y,
+    )
+    if (next.phase === 'rejected') {
+      dragRef.current = null
+      return
+    }
+    dragRef.current = next
+    if (next.phase !== 'dragging') return
+    if (drag.phase === 'pending') {
+      try {
+        panel.setPointerCapture?.(e.pointerId)
+      } catch {
+        // The pointer is already gone; the moves that arrive still track.
+      }
+      settlingRef.current = false
+    }
+    const styles = dragStyles(next.offset, heightRef.current)
+    writeStyles(panel, styles.panel)
+    writeStyles(scrimRef.current, styles.scrim)
+  }
+
+  const handlePointerUp = (e) => {
+    const drag = dragRef.current
+    if (!drag || e.pointerId !== drag.pointerId) return
+    dragRef.current = null
+    // Never claimed: it was a tap, and the click belongs to whatever was hit.
+    if (drag.phase !== 'dragging') return
+    const r = dragEnd(drag, { t: e.timeStamp, height: heightRef.current, inset: kbRef.current })
+    if (r.action === 'dismiss') {
+      // The closing effect writes the exit styles, from this duration.
+      exitRef.current = { duration: r.duration }
+      haptics.tick()
+      onClose()
+    } else if (r.action === 'snap') {
+      snapBack(r.duration)
+    }
+  }
+
+  /** The system took the pointer (notification shade, a call): go back to rest. */
+  const handlePointerCancel = (e) => {
+    const drag = dragRef.current
+    if (!drag || e.pointerId !== drag.pointerId) return
+    dragRef.current = null
+    if (drag.phase === 'dragging') snapBack(SHEET_SNAP_MAX_MS)
+  }
+
+  /**
+   * The panel's capture ended without a `pointerup`.
+   *
+   * Only the panel's own loss counts. A touch is captured by the element it
+   * landed on until the claim moves the capture to the panel, and that
+   * element's `lostpointercapture` bubbles through here at the very moment
+   * the drag starts. And only a claimed drag ever held the capture, so for a
+   * pointer that is still pending this is the echo of an older drag being
+   * replaced (a mouse reuses its pointer id).
+   */
+  const handleLostPointerCapture = (e) => {
+    if (e.target !== e.currentTarget) return
+    const drag = dragRef.current
+    if (!drag || e.pointerId !== drag.pointerId || drag.phase !== 'dragging') return
+    dragRef.current = null
+    snapBack(SHEET_SNAP_MAX_MS)
+  }
+
+  const handleTransitionEnd = (e) => {
+    if (e.target !== e.currentTarget) return
+    if (e.propertyName !== 'transform' && e.propertyName !== 'opacity') return
+    if (closing) {
+      if (exitArmedRef.current) finish()
+      return
+    }
+    if (settlingRef.current) {
+      // The snap-back has landed: hand the panel back to the stylesheet.
+      settlingRef.current = false
+      writeStyles(panelRef.current, CLEAR_STYLES.panel)
+      writeStyles(scrimRef.current, CLEAR_STYLES.scrim)
+    }
+  }
 
   return (
     <>
       <div
+        ref={scrimRef}
         className="sheet-scrim fixed inset-0 z-50"
         data-state={state}
         onClick={closing ? undefined : onClose}
@@ -131,15 +389,7 @@ export default function Sheet({
         aria-hidden="true"
       />
 
-      <div
-        className={`fixed z-50 flex justify-center pointer-events-none ${closing ? '[&_*]:pointer-events-none' : ''} ${
-          alwaysCenter
-            ? 'inset-0 items-center p-4'
-            : desktopCenter
-              ? 'inset-0 items-end sm:items-center p-0 sm:p-4'
-              : 'bottom-0 left-0 right-0'
-        }`}
-      >
+      <div ref={wrapRef} data-anchor={anchor} className={sheetWrapClass({ alwaysCenter, desktopCenter, closing })}>
         <div
           ref={panelRef}
           role="dialog"
@@ -147,31 +397,36 @@ export default function Sheet({
           aria-label={title}
           tabIndex={-1}
           data-state={state}
-          data-center={centred ? 'true' : undefined}
-          style={
-            dragY
-              ? { transform: `translateY(${dragY}px)`, transition: dragging ? 'none' : 'transform var(--dur-state) var(--ease-out)' }
-              : undefined
-          }
-          className={`sheet-panel pointer-events-auto w-full ${maxWidth} bg-card border border-border overflow-hidden flex flex-col max-h-[90vh] focus:outline-none ${
-            alwaysCenter ? 'rounded-sheet' : desktopCenter ? 'rounded-t-sheet sm:rounded-sheet' : 'rounded-t-sheet'
-          }`}
+          data-center={alwaysCenter ? 'true' : undefined}
+          data-anchor={anchor}
+          className={`sheet-panel relative pointer-events-auto w-full ${maxWidth} focus:outline-none`}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
+          onLostPointerCapture={handleLostPointerCapture}
+          onTransitionEnd={handleTransitionEnd}
         >
-          {draggable && (
-            <div
-              onPointerDown={handleDragStart}
-              onPointerMove={handleDragMove}
-              onPointerUp={handleDragEnd}
-              onPointerCancel={handleDragEnd}
-              className={`w-full flex justify-center py-2.5 flex-shrink-0 touch-none cursor-grab active:cursor-grabbing ${
-                desktopCenter ? 'sm:hidden' : ''
-              }`}
-              aria-hidden="true"
-            >
-              <span className="w-10 h-1 rounded-full bg-border" />
-            </div>
-          )}
-          {children}
+          <div
+            className={`sheet-surface bg-card border border-border overflow-hidden flex flex-col ${
+              alwaysCenter ? 'rounded-sheet' : desktopCenter ? 'rounded-t-sheet sm:rounded-sheet' : 'rounded-t-sheet'
+            }`}
+          >
+            {/* A centred dialog is not something you drag down to dismiss:
+                that gesture belongs to a sheet anchored to an edge. */}
+            {!alwaysCenter && (
+              <div
+                data-sheet-drag
+                aria-hidden="true"
+                className={`w-full flex justify-center py-2.5 shrink-0 cursor-grab active:cursor-grabbing ${
+                  desktopCenter ? 'sm:hidden' : ''
+                }`}
+              >
+                <span className="w-10 h-1 rounded-full bg-border" />
+              </div>
+            )}
+            {children}
+          </div>
         </div>
       </div>
     </>

@@ -63,8 +63,9 @@ export function useDismissable(isOpen, onClose, panelRef) {
 
     // The panel rather than its first field: on Android, focusing an input
     // pops the keyboard immediately and covers the sheet you have just
-    // opened, before you have seen what is in it.
-    panelRef?.current?.focus()
+    // opened, before you have seen what is in it. Without scrolling: a sheet
+    // lifted over the keyboard must not be dragged into view by its own focus.
+    panelRef?.current?.focus({ preventScroll: true })
 
     const handlePop = () => {
       // The entry is gone -- the browser consumed it -- so the cleanup below
