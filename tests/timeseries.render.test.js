@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import TimeSeries from '../src/components/ui/TimeSeries.jsx'
+import NetWorthSparkline from '../src/components/ui/NetWorthSparkline.jsx'
 import { buildTimeSeries, describeTimeSeries, layoutFor } from '../src/lib/timeseries.js'
 import { projectBalance, lowPoint } from '../src/lib/forecast.js'
 import { addDays } from '../src/lib/dayMath.js'
@@ -304,4 +305,44 @@ describe('chart colours clear 3:1', () => {
       }
     })
   }
+})
+
+/**
+ * NetWorthSparkline keeps its file, export and `snapshots` prop and becomes a
+ * wrapper over the compact chart (spec 6.3): the low and the high each with
+ * their own date, whole naira, and no stretched drawing.
+ */
+describe('NetWorthSparkline over TimeSeries', () => {
+  const SNAPSHOTS = [
+    { snapshot_date: '2026-12-10', total_balance: 1800000.5 },
+    { snapshot_date: '2026-12-11', total_balance: 1650000 },
+    { snapshot_date: '2026-12-12', total_balance: '2100000.25' },
+    { snapshot_date: '2026-12-13', total_balance: 1900000 },
+  ]
+  const spark = (snapshots) => renderToStaticMarkup(createElement(NetWorthSparkline, { snapshots }))
+
+  it('keeps the same sentence for fewer than two snapshots', () => {
+    const sentence = 'Not enough history yet to show a trend. Check back after a few days.'
+    expect(spark([])).toContain(sentence)
+    expect(spark(SNAPSHOTS.slice(0, 1))).toContain(sentence)
+    expect(spark(undefined)).toContain(sentence)
+  })
+
+  it('is the compact chart, named, with no slider and no stretched viewBox', () => {
+    const html = spark(SNAPSHOTS)
+    expect(html).toContain('<figcaption class="sr-only">Total net worth, last 90 days.')
+    expect(html).not.toContain('preserveAspectRatio')
+    expect(html).not.toContain('role=')
+    expect(html).not.toContain('tabindex')
+    expect(html).toContain('style="height:100px"')
+  })
+
+  it('shows the low and the high, each with its own date, in whole naira', () => {
+    const text = spark(SNAPSHOTS).replace(/<[^>]+>/g, '')
+    expect(text).toContain('Low ₦1,650,000 on 11 Dec')
+    expect(text).toContain('High ₦2,100,000 on 12 Dec')
+    expect(text).not.toContain('.25')
+    expect(text).not.toContain('.50')
+    expect(count(spark(SNAPSHOTS), /class="money /g)).toBe(2)
+  })
 })
