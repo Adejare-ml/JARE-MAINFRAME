@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
 import Readout from '../src/components/ui/Readout.jsx'
 import BottomNav from '../src/components/layout/BottomNav.jsx'
+import AmountField from '../src/components/ui/AmountField.jsx'
 
 /**
  * Markup of the shared primitives, rendered to a string (no DOM in this
@@ -68,5 +69,60 @@ describe('BottomNav', () => {
 
     const home = links(renderAt('/', createElement(BottomNav)))
     expect(home.filter((a) => a.includes('aria-current')).map((a) => attr(a, 'href'))).toEqual(['/'])
+  })
+})
+
+describe('AmountField', () => {
+  const field = (props) => {
+    const html = render(createElement(AmountField, { id: 'amount', onChange: () => {}, ...props }))
+    const all = tags(html)
+    return { html, wrapper: all[0], input: all.find((t) => t.startsWith('<input')) }
+  }
+
+  it('AmountField renders a grouped text input with inputmode decimal and no number type', () => {
+    const { html, wrapper, input } = field({ value: '1250000.5' })
+    // The canonical value comes in ungrouped; the field shows it grouped.
+    expect(attr(input, 'value')).toBe('1,250,000.5')
+    expect(attr(input, 'type')).toBe('text')
+    expect(html).not.toContain('type="number"')
+    expect(attr(input, 'inputMode') ?? attr(input, 'inputmode')).toBe('decimal')
+    expect(attr(input, 'id')).toBe('amount')
+    expect(attr(input, 'placeholder')).toBe('0')
+    expect(attr(input, 'enterKeyHint') ?? attr(input, 'enterkeyhint')).toBe('next')
+    expect(attr(input, 'autoComplete') ?? attr(input, 'autocomplete')).toBe('off')
+    // index.css drops the outline on this class; the wrapper's underline
+    // shows focus instead.
+    expect(attr(input, 'class')).toContain('amount-input')
+    expect(attr(wrapper, 'class')).toContain('amount-field')
+    expect(attr(wrapper, 'class')).toContain('focus-within:border-accent')
+    expect(attr(wrapper, 'class')).toContain('tabular-nums')
+    // As wide as what is typed, so the figure and its naira sign stay centred.
+    expect(attr(input, 'style')).toBe('width:11ch')
+    // The sign is decoration: the label names the field.
+    expect(html).toContain('<span aria-hidden="true" class="text-muted mr-1">₦</span>')
+    // A figure being typed must not blur in zen mode.
+    expect(html).not.toMatch(/class="[^"]*\bmoney\b/)
+
+    const empty = field({ value: '' })
+    expect(attr(empty.input, 'value')).toBe('')
+    expect(attr(empty.input, 'style')).toBe('width:1ch')
+  })
+
+  it('AmountField steps its size down for long amounts', () => {
+    const sizeOf = (value) => attr(field({ value }).wrapper, 'class')
+    const step26 = 'text-[26px] leading-8 font-semibold tracking-[-0.02em]'
+    // The naira sign counts as one character, as it does in a Readout.
+    expect(sizeOf('')).toContain('text-display')
+    // "12,345,678" is 10 characters, 11 with the sign: the full display step.
+    expect(sizeOf('12345678')).toContain('text-display')
+    // "123,456,789" is 11, 12 with the sign: the 26px step.
+    expect(sizeOf('123456789')).toContain(step26)
+    expect(sizeOf('123456789')).not.toContain('text-display')
+    // "1,234,567,890" is 13, 14 with the sign: still 26px.
+    expect(sizeOf('1234567890')).toContain(step26)
+    // "12,345,678,901" is 14, 15 with the sign: the 22px step.
+    expect(sizeOf('12345678901')).toContain('text-figure')
+    expect(sizeOf('12345678901')).not.toContain('text-[26px]')
+    expect(sizeOf('999999999999.99')).toContain('text-figure')
   })
 })
