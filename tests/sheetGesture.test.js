@@ -28,6 +28,7 @@ import {
   releaseStyles,
   sheetViewport,
 } from '../src/lib/sheetGesture.js'
+import { ROW_SETTLE_MAX_MS } from '../src/lib/swipeGesture.js'
 
 const css = readFileSync(fileURLToPath(new URL('../src/index.css', import.meta.url)), 'utf8')
 /** A `--dur-*` token from the stylesheet, in milliseconds. */
@@ -72,6 +73,7 @@ describe('constants', () => {
   it('duration constants match the CSS tokens', () => {
     expect(durationToken('--dur-sheet')).toBe(SHEET_SNAP_MAX_MS)
     expect(durationToken('--dur-sheet-exit')).toBe(SHEET_EXIT_MAX_MS)
+    expect(durationToken('--dur-state')).toBe(ROW_SETTLE_MAX_MS)
   })
 
   it('DRAG_IGNORE_SELECTOR covers buttons, links and fields', () => {
