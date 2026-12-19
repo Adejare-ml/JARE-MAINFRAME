@@ -17,9 +17,12 @@
  * the caller says what today is.
  */
 
-import { isYmd, dayNumber, addDays, diffDays } from './dayMath.js'
+import { isYmd, dayNumber, addDays, diffDays, addMonthsClamped } from './dayMath.js'
 import { TRANSFER_CATEGORIES } from './summary.js'
 import { excludeRefunded } from './refunds.js'
+import { SLACK_DAYS, billKey, payeeKey, scheduleOccurrences } from './schedule.js'
+import { debtEvents, isRotating, outstanding, cycleStatus } from './debts.js'
+import { goalCommitments } from './planning.js'
 import { walletAlertStatus } from './health.js'
 
 /** Wallet types whose balance is spending money. */
@@ -310,4 +313,472 @@ export function spendBaseline({ spend = [], cashSurplus = [], to, firstDate, exc
   const total = totals.reduce((sum, v) => sum + v, 0)
 
   return { insufficient: false, days, from, to, typical, sd, cap, total }
+}
+
+// ───────────────────────────────────────────────────────────────
+// Pinned income
+// ───────────────────────────────────────────────────────────────
+
+/**
+ * The owner's pin as stored in `user_settings` (one JSON text value).
+ * A missing, unreadable or impossible value means "no pin".
+ * @param {string|null} value
+ * @returns {{date: string, amount: number, repeat: 'none'|'monthly'}|null}
+ */
+export function parseExpectedIncome(value) {
+  if (typeof value !== 'string' || value.trim() === '') return null
+  let raw
+  try {
+    raw = JSON.parse(value)
+  } catch {
+    return null
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const amount = typeof raw.amount === 'number' ? raw.amount : NaN
+  if (!isYmd(raw.date) || !Number.isFinite(amount) || !(amount > 0)) return null
+  return { date: raw.date, amount, repeat: raw.repeat === 'monthly' ? 'monthly' : 'none' }
+}
+
+/** The JSON text to store: `{"v":1,"date":"2026-12-27","amount":420000,"repeat":"monthly"}`. */
+export function serializeExpectedIncome(pin) {
+  return JSON.stringify({
+    v: 1,
+    date: pin.date,
+    amount: Number(pin.amount),
+    repeat: pin.repeat === 'monthly' ? 'monthly' : 'none',
+  })
+}
+
+/**
+ * What the pin form must hold before it is saved. A one-off pin cannot be in
+ * the past; a monthly one may be, because it rolls forward.
+ * @returns {{ok: boolean, errors: {date?: string, amount?: string}}}
+ */
+export function validateExpectedIncome({ date, amount, repeat } = {}, today) {
+  const errors = {}
+  if (!isYmd(date)) errors.date = 'Pick a date'
+  else if (repeat !== 'monthly' && isYmd(today) && date < today) errors.date = 'Pick today or a later date'
+  // The form may hand over what was typed; '' and words are not an amount.
+  const value = typeof amount === 'string' && amount.trim() !== '' ? Number(amount) : typeof amount === 'number' ? amount : NaN
+  if (!Number.isFinite(value) || !(value > 0)) errors.amount = 'Enter an amount above zero'
+  return { ok: Object.keys(errors).length === 0, errors }
+}
+
+/**
+ * The dates the pin stands for inside [today, to].
+ * @returns {{occurrences: string[], expired: boolean}} expired: a one-off pin whose date has passed
+ */
+export function pinnedOccurrences(pin, { today, to } = {}) {
+  const none = { occurrences: [], expired: false }
+  if (!pin || !isYmd(pin.date) || !isYmd(today) || !isYmd(to)) return none
+
+  if (pin.repeat !== 'monthly') {
+    if (pin.date < today) return { occurrences: [], expired: true }
+    return pin.date <= to ? { occurrences: [pin.date], expired: false } : none
+  }
+
+  // Always the pin's own day of month, so the 31st is the 31st again after February.
+  const dayOfMonth = Number(pin.date.slice(8, 10))
+  const occurrences = []
+  let cursor = pin.date
+  for (let i = 0; i < 1200 && cursor && cursor < today; i++) cursor = addMonthsClamped(cursor, 1, dayOfMonth)
+  for (let i = 0; i < 100 && cursor && cursor >= today && cursor <= to; i++) {
+    occurrences.push(cursor)
+    cursor = addMonthsClamped(cursor, 1, dayOfMonth)
+  }
+  return { occurrences, expired: false }
+}
+
+// ───────────────────────────────────────────────────────────────
+// Day-zero timing
+// ───────────────────────────────────────────────────────────────
+
+/**
+ * The last day whose spending is believed to be fully in the balances.
+ *
+ * Bank alerts are read once a day, in the morning. When that has run today,
+ * everything up to yesterday is booked. When it has not, the day before the
+ * last run is the last complete one, and never more than `MAX_OPEN_DAYS` back:
+ * a job that has been down for a week does not make the whole week a guess.
+ *
+ * @param {{today: string, lastAuditDate: string|null}} input - local date of the newest ok 'claude-audit' run
+ * @returns {string|null}
+ */
+export function settledThrough({ today, lastAuditDate } = {}) {
+  const yesterday = addDays(today, -1)
+  if (!isYmd(lastAuditDate) || lastAuditDate >= today) return yesterday
+  const beforeAudit = addDays(lastAuditDate, -1)
+  const earliest = addDays(today, -MAX_OPEN_DAYS)
+  return beforeAudit > earliest ? beforeAudit : earliest
+}
+
+// ───────────────────────────────────────────────────────────────
+// Events
+// ───────────────────────────────────────────────────────────────
+
+/** How close an amount must be, and how far around the due date a payment may fall, per source (5.5). */
+const SETTLE_BILL_TOLERANCE = 0.05
+const SETTLE_INCOME_TOLERANCE = 0.25
+const SETTLE_PIN = { tolerance: 0.25, lookBackDays: 7 }
+const SETTLE_DEBT = { tolerance: 0.1, lookBackDays: 10 }
+const SETTLE_PAYOUT = { tolerance: 0.1, lookBackDays: 7 }
+/** A pin and a detected income of about the same size are the same money. */
+const PIN_SAME_AMOUNT_TOLERANCE = 0.25
+/** A debt payment and a detected bill this close in amount and date are the same payment. */
+const DEBT_BILL_AMOUNT_TOLERANCE = 0.05
+const DEBT_BILL_WITHIN_DAYS = 5
+
+const DEBT_CATEGORY = { rotating: 'Ajo / Esusu', loan: 'Loan Repayment' }
+const PIN_LABEL = 'Expected income'
+
+/** One shape for every source, with the keys always in this order. */
+function makeEvent({ id, date, amount, direction, kind, label, source, certainty, overdue = false, originalDate = null, bankDate = null, meta = {} }) {
+  return { id, date, amount, direction, kind, label, source, certainty, overdue, originalDate, bankDate, meta }
+}
+
+function compareEvents(a, b) {
+  if (a.date !== b.date) return a.date < b.date ? -1 : 1
+  if (a.direction !== b.direction) return a.direction === 'in' ? -1 : 1
+  const x = String(a.label ?? '')
+  const y = String(b.label ?? '')
+  return x < y ? -1 : x > y ? 1 : 0
+}
+
+/**
+ * The first unused ledger row that already settles an expected occurrence, or null.
+ *
+ * A row settles an occurrence when it is not in `used`, `match(row)` is true,
+ * its amount is within `tolerance` of the expected one, and it is dated from
+ * `lookBackDays` before the due date up to today. The due date of an overdue
+ * occurrence is its original date. Only near occurrences are checked at all:
+ * overdue ones and those due within `nearDays` (the same number as
+ * `lookBackDays` for every source), so last month's payment cannot settle
+ * next month's.
+ *
+ * @param {{date: string, amount: number, overdue?: boolean, originalDate?: string|null}} occurrence
+ * @param {object[]} rows
+ * @param {{today: string, lookBackDays: number, nearDays?: number, tolerance: number, match?: (row: object) => boolean, used?: Set<string>}} rule
+ * @returns {object|null}
+ */
+export function findSettlingRow(occurrence, rows, { today, lookBackDays = 0, nearDays = lookBackDays, tolerance = 0, match = () => true, used = new Set() } = {}) {
+  if (!occurrence || !isYmd(today) || !isYmd(occurrence.date)) return null
+  const due = isYmd(occurrence.originalDate) ? occurrence.originalDate : occurrence.date
+  if (!occurrence.overdue && occurrence.date > addDays(today, nearDays)) return null
+
+  const from = addDays(due, -lookBackDays)
+  const expected = Number(occurrence.amount)
+  const slack = tolerance * expected
+  for (const row of rows || []) {
+    if (!row || used.has(row.id)) continue
+    const date = row.transaction_date
+    if (!(date >= from && date <= today)) continue
+    if (!(Math.abs(Number(row.amount) - expected) <= slack)) continue
+    if (match(row)) return row
+  }
+  return null
+}
+
+/** The payee half of a detectIncome key (`${payeeKey || 'unnamed'}::${wallet}`); '' when the cluster has no name. */
+function incomeClusterPayee(key) {
+  const text = String(key ?? '')
+  const cut = text.lastIndexOf('::')
+  const named = cut === -1 ? text : text.slice(0, cut)
+  return named === 'unnamed' ? '' : named
+}
+
+/** Whether a debit is a payment on this debt: linked to it, else to its payee, else filed under its kind. */
+function debtPaymentMatcher(debt) {
+  const needle = String(debt?.match_payee || '').trim().toLowerCase()
+  const category = isRotating(debt?.kind) ? DEBT_CATEGORY.rotating : DEBT_CATEGORY.loan
+  return (row) => {
+    // A row linked to a debt belongs to that debt and to no other.
+    if (row.debt_id != null) return row.debt_id === debt.id
+    if (needle && `${row.recipient || ''} ${row.description || ''}`.toLowerCase().includes(needle)) return true
+    return row.category === category
+  }
+}
+
+/**
+ * Merge every source into one sorted list, drop what the ledger shows already
+ * happened, remove double counting.
+ *
+ * Sources: detected bills, detected income, the owner's pin, the debts table
+ * and savings goals. The last three have no history, so a replay (`mode:
+ * 'replay'`) uses only the first two.
+ *
+ * @param {{today: string, to: string, mode?: 'live'|'replay', bills?: object[], incomes?: object[],
+ *   pin?: {date: string, amount: number, repeat: string}|null, debts?: object[], paidByDebt?: Record<string, number>,
+ *   goals?: object[], transactions?: object[], prep?: {spend: object[], income: object[]}, liquidIds?: Set<string>}} input
+ * @returns {{events: Array<{id, date, amount, direction: 'in'|'out', kind: 'bill'|'income'|'debt'|'ajo'|'payout'|'goal',
+ *     label, source: 'detected'|'pinned'|'debt'|'goal', certainty: 'firm'|'detected', overdue: boolean,
+ *     originalDate: string|null, bankDate: string|null, meta: object}>,
+ *   settledRowIds: Set<string>,
+ *   notCounted: {receivables: object[], overdueDebts: object[], undatedDebts: number,
+ *     lapsedBills: Array<{label, lastDate}>, lapsedIncome: Array<{label, lastDate}>,
+ *     lateIncome: Array<{label, originalDate, amount}>, pinArrived: {date, amount}|null, pinExpired: boolean}}}
+ */
+export function buildEvents({
+  today,
+  to,
+  mode = 'live',
+  bills = [],
+  incomes = [],
+  pin = null,
+  debts = [],
+  paidByDebt = {},
+  goals = [],
+  transactions = [],
+  prep = null,
+  liquidIds = null,
+} = {}) {
+  const settledRowIds = new Set()
+  const notCounted = {
+    receivables: [],
+    overdueDebts: [],
+    undatedDebts: 0,
+    lapsedBills: [],
+    lapsedIncome: [],
+    lateIncome: [],
+    pinArrived: null,
+    pinExpired: false,
+  }
+  if (!isYmd(today) || !isYmd(to)) return { events: [], settledRowIds, notCounted }
+
+  const live = mode !== 'replay'
+  const spend = prep?.spend || []
+  const income = prep?.income || []
+  const liquid = new Set(liquidIds || [])
+
+  /** The row that already paid this occurrence, marked used; null when it is still to come. */
+  const settle = (occurrence, rows, rule) => {
+    const row = findSettlingRow(occurrence, rows, { today, used: settledRowIds, ...rule })
+    if (row) settledRowIds.add(row.id)
+    return row
+  }
+
+  // 1. Detected bills. A near one may already be paid from another wallet,
+  // which puts the payment outside the cluster.
+  let billEvents = []
+  for (const c of bills || []) {
+    if (!c || c.type !== 'debit') continue
+    const { occurrences, lapsed } = scheduleOccurrences(c, { today, to, lateOffset: 0 })
+    if (lapsed) {
+      notCounted.lapsedBills.push({ label: c.label, lastDate: c.lastDate })
+      continue
+    }
+    const payee = payeeKey({ recipient: c.label })
+    const rule = {
+      lookBackDays: SLACK_DAYS[c.interval] ?? 0,
+      tolerance: SETTLE_BILL_TOLERANCE,
+      match: (row) => payee !== '' && row.transaction_date > c.lastDate && payeeKey(row) === payee,
+    }
+    for (const o of occurrences) {
+      const event = makeEvent({
+        id: `bill:${c.key}:${o.originalDate || o.date}`,
+        date: o.date,
+        amount: c.amount,
+        direction: 'out',
+        kind: 'bill',
+        label: c.label,
+        source: 'detected',
+        certainty: 'detected',
+        overdue: o.overdue,
+        originalDate: o.originalDate,
+        meta: { key: c.key },
+      })
+      if (!settle(event, spend, rule)) billEvents.push(event)
+    }
+  }
+
+  // 2. Detected income. Counted on from the latest it has been seen to
+  // arrive; one that is already late is drawn from tomorrow and not counted on.
+  let incomeEvents = []
+  const incomeRules = new Map()
+  for (const c of incomes || []) {
+    if (!c) continue
+    const { occurrences, lapsed } = scheduleOccurrences(c, { today, to, lateOffset: 1 })
+    if (lapsed) {
+      notCounted.lapsedIncome.push({ label: c.label, lastDate: c.lastDate })
+      continue
+    }
+    const payee = incomeClusterPayee(c.key)
+    const lateDays = Number.isFinite(c.lateDays) ? c.lateDays : 0
+    const rule = {
+      lookBackDays: SLACK_DAYS[c.interval] ?? 0,
+      tolerance: SETTLE_INCOME_TOLERANCE,
+      match: (row) => payee !== '' && row.transaction_date > c.lastDate && payeeKey(row) === payee,
+    }
+    for (const o of occurrences) {
+      const meta = { key: c.key, interval: c.interval, lateDays }
+      if (o.overdue) meta.late = true
+      const event = makeEvent({
+        id: `income:${c.key}:${o.originalDate || o.date}`,
+        date: o.date,
+        amount: c.amount,
+        direction: 'in',
+        kind: 'income',
+        label: c.label,
+        source: 'detected',
+        certainty: 'detected',
+        overdue: o.overdue,
+        originalDate: o.originalDate,
+        bankDate: o.overdue ? null : addDays(o.date, lateDays),
+        meta,
+      })
+      incomeEvents.push(event)
+      incomeRules.set(event, rule)
+    }
+  }
+
+  // 3. The pin (live only). A detected income beside a pinned date is the
+  // same money, so the pin stands in for it: always when the pin repeats
+  // monthly, and for a one-off pin only when the amounts agree (a client
+  // payment pinned for the 22nd must not delete the salary on the 28th).
+  // This is decided against every pinned date, arrived or not, and before
+  // anything is settled: otherwise a salary that came early under an
+  // unfamiliar narration would settle one of the two and leave the other
+  // standing as money still to come.
+  let pinEvents = []
+  if (live && pin) {
+    const { occurrences, expired } = pinnedOccurrences(pin, { today, to })
+    notCounted.pinExpired = expired
+    const amount = Number(pin.amount)
+    const monthly = pin.repeat === 'monthly'
+    pinEvents = occurrences.map((date) =>
+      makeEvent({
+        id: `pin:${date}`,
+        date,
+        amount,
+        direction: 'in',
+        kind: 'income',
+        label: PIN_LABEL,
+        source: 'pinned',
+        certainty: 'firm',
+        bankDate: date,
+        meta: { repeat: monthly ? 'monthly' : 'none' },
+      }),
+    )
+    const replaced = (event) =>
+      pinEvents.some(
+        (pinned) =>
+          Math.abs(diffDays(pinned.date, event.originalDate || event.date)) <= PIN_REPLACES_WITHIN_DAYS &&
+          (monthly || Math.abs(event.amount - amount) <= PIN_SAME_AMOUNT_TOLERANCE * Math.max(event.amount, amount)),
+      )
+    incomeEvents = incomeEvents.filter((event) => !replaced(event))
+  }
+
+  incomeEvents = incomeEvents.filter((event) => !settle(event, income, incomeRules.get(event)))
+  pinEvents = pinEvents.filter((event) => {
+    const row = settle(event, income, SETTLE_PIN)
+    if (row && !notCounted.pinArrived) notCounted.pinArrived = { date: row.transaction_date, amount: Number(row.amount) }
+    return !row
+  })
+
+  // 4. Debts (live only). Nothing in the app advances a due date when a
+  // payment is made, so whether an instalment has been paid is read from the
+  // ledger here.
+  let debtOut = []
+  const debtIn = []
+  const openDebts = new Map()
+  if (live) {
+    for (const debt of debts || []) {
+      if (debt && !debt.settled && debt.id != null) openDebts.set(debt.id, debt)
+    }
+    const fromDebts = debtEvents(debts, {
+      now: new Date(`${today}T12:00:00`),
+      horizonDays: diffDays(today, to),
+      paidByDebt: paidByDebt || {},
+    })
+    notCounted.receivables = fromDebts.notCounted.receivables
+    notCounted.overdueDebts = fromDebts.notCounted.overdue
+    notCounted.undatedDebts = fromDebts.notCounted.undated
+
+    const historyDebits = (transactions || []).filter(
+      (t) => isValidRow(t) && t.type === 'debit' && (!t.wallet_id || liquid.has(t.wallet_id)),
+    )
+    for (const e of fromDebts.events) {
+      if (e.direction === 'in') {
+        const event = makeEvent({ ...e, bankDate: e.date })
+        if (!settle(event, income, SETTLE_PAYOUT)) debtIn.push(event)
+      } else {
+        const event = makeEvent(e)
+        const debt = openDebts.get(e.meta?.debtId)
+        if (!settle(event, historyDebits, { ...SETTLE_DEBT, match: debtPaymentMatcher(debt) })) debtOut.push(event)
+      }
+    }
+
+    // 5. A debt and a bill cluster can describe the same payments.
+    // A cluster whose rows are linked to an open debt is that debt: it knows
+    // the cadence the debts table does not store, so its dates are kept, under
+    // the debt's name, for as long as the debt has anything left to pay.
+    const linkedDebt = new Map() // cluster key -> debt
+    const billKeys = new Set(billEvents.map((e) => e.meta.key))
+    for (const row of spend) {
+      if (row.debt_id == null || !openDebts.has(row.debt_id)) continue
+      const key = billKey(row)
+      if (billKeys.has(key) && !linkedDebt.has(key)) linkedDebt.set(key, openDebts.get(row.debt_id))
+    }
+    if (linkedDebt.size > 0) {
+      const budget = new Map() // debt id -> what is still to pay, or how many rounds
+      billEvents = billEvents
+        .slice()
+        .sort(compareEvents)
+        .flatMap((event) => {
+          const debt = linkedDebt.get(event.meta.key)
+          if (!debt) return [event]
+          const rotating = isRotating(debt.kind)
+          if (!budget.has(debt.id)) {
+            const rounds = cycleStatus(debt)?.roundsLeft
+            budget.set(debt.id, rotating ? (Number.isFinite(rounds) ? rounds + 1 : Infinity) : outstanding(debt, paidByDebt?.[debt.id]))
+          }
+          const left = budget.get(debt.id)
+          if (!(left > 0)) return []
+          const amount = rotating ? event.amount : Math.min(event.amount, left)
+          budget.set(debt.id, rotating ? left - 1 : left - amount)
+          return [
+            makeEvent({
+              ...event,
+              amount,
+              kind: rotating ? 'ajo' : 'debt',
+              label: String(debt.counterparty || '').trim() || event.label,
+              meta: { ...event.meta, debtId: debt.id },
+            }),
+          ]
+        })
+      const linkedIds = new Set([...linkedDebt.values()].map((debt) => debt.id))
+      debtOut = debtOut.filter((e) => !linkedIds.has(e.meta.debtId))
+    }
+    // Otherwise a debt payment and a bill of the same size a few days apart
+    // are one payment seen twice: the debt's own date stays.
+    for (const e of debtOut) {
+      let nearest = -1
+      let nearestGap = Infinity
+      billEvents.forEach((bill, index) => {
+        if (bill.kind !== 'bill') return
+        if (Math.abs(bill.amount - e.amount) > DEBT_BILL_AMOUNT_TOLERANCE * e.amount) return
+        const gap = Math.abs(diffDays(e.date, bill.date))
+        if (gap <= DEBT_BILL_WITHIN_DAYS && gap < nearestGap) {
+          nearest = index
+          nearestGap = gap
+        }
+      })
+      if (nearest !== -1) billEvents.splice(nearest, 1)
+    }
+  }
+
+  // 6. Savings goals (live only).
+  const goalEvents = live
+    ? goalCommitments(goals, transactions, today, { liquidWalletIds: liquidIds }).map((e) => makeEvent(e))
+    : []
+
+  // 7.
+  const events = [...billEvents, ...incomeEvents, ...pinEvents, ...debtOut, ...debtIn, ...goalEvents]
+    .filter((e) => e.date >= today && e.date <= to)
+    .sort(compareEvents)
+
+  for (const e of events) {
+    if (e.meta.late) notCounted.lateIncome.push({ label: e.label, originalDate: e.originalDate, amount: e.amount })
+  }
+
+  return { events, settledRowIds, notCounted }
 }

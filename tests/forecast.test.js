@@ -28,8 +28,18 @@ import {
   coverage,
   prepareRows,
   spendBaseline,
+  parseExpectedIncome,
+  serializeExpectedIncome,
+  validateExpectedIncome,
+  pinnedOccurrences,
+  settledThrough,
+  findSettlingRow,
+  buildEvents,
 } from '../src/lib/forecast.js'
 import { addDays } from '../src/lib/dayMath.js'
+import { detectRecurring } from '../src/lib/recurring.js'
+import { detectIncome } from '../src/lib/schedule.js'
+import { paidTotals } from '../src/lib/debts.js'
 
 const NOW = new Date('2026-12-18T12:00:00Z')
 
@@ -498,5 +508,673 @@ describe('spendBaseline', () => {
     expect(spendBaseline({ spend: [], to: TO, firstDate: '2026-12-25' })).toMatchObject({ insufficient: true, days: 0 })
     expect(spendBaseline({ spend: [], to: 'soon' })).toMatchObject({ insufficient: true, days: 0, typical: 0 })
     expect(spendBaseline()).toMatchObject({ insufficient: true, days: 0 })
+  })
+})
+
+describe('pinned income', () => {
+  const PIN = { date: '2026-12-27', amount: 420000, repeat: 'monthly' }
+
+  it('serializes to one JSON row with a version', () => {
+    expect(serializeExpectedIncome(PIN)).toBe('{"v":1,"date":"2026-12-27","amount":420000,"repeat":"monthly"}')
+    expect(serializeExpectedIncome({ ...PIN, repeat: 'none', extra: 1 })).toBe('{"v":1,"date":"2026-12-27","amount":420000,"repeat":"none"}')
+  })
+
+  it('parse round trip', () => {
+    expect(parseExpectedIncome(serializeExpectedIncome(PIN))).toEqual(PIN)
+    expect(parseExpectedIncome(serializeExpectedIncome({ ...PIN, repeat: 'none' }))).toEqual({ ...PIN, repeat: 'none' })
+    expect(parseExpectedIncome('{"v":1,"date":"2026-12-27","amount":1500.5,"repeat":"none"}')).toEqual({ date: '2026-12-27', amount: 1500.5, repeat: 'none' })
+  })
+
+  it('malformed JSON, zero amount, bad date give null', () => {
+    expect(parseExpectedIncome('{"v":1,"date":')).toBeNull()
+    expect(parseExpectedIncome('not json')).toBeNull()
+    expect(parseExpectedIncome('{"v":1,"date":"2026-12-27","amount":0,"repeat":"none"}')).toBeNull()
+    expect(parseExpectedIncome('{"v":1,"date":"2026-12-27","amount":-5,"repeat":"none"}')).toBeNull()
+    expect(parseExpectedIncome('{"v":1,"date":"2026-12-27","amount":"lots","repeat":"none"}')).toBeNull()
+    expect(parseExpectedIncome('{"v":1,"date":"2026-12-27","repeat":"none"}')).toBeNull()
+    expect(parseExpectedIncome('{"v":1,"date":"2026-02-30","amount":1000,"repeat":"none"}')).toBeNull()
+    expect(parseExpectedIncome('{"v":1,"date":"27/12/2026","amount":1000,"repeat":"none"}')).toBeNull()
+    expect(parseExpectedIncome('{"v":1,"amount":1000}')).toBeNull()
+    for (const junk of [null, undefined, '', '   ', 'null', '[]', '7', '"text"', 7, {}, []]) {
+      expect(parseExpectedIncome(junk)).toBeNull()
+    }
+  })
+
+  it('an unknown repeat becomes none', () => {
+    expect(parseExpectedIncome('{"v":1,"date":"2026-12-27","amount":1000,"repeat":"weekly"}').repeat).toBe('none')
+    expect(parseExpectedIncome('{"v":1,"date":"2026-12-27","amount":1000,"repeat":"fortnightly"}').repeat).toBe('none')
+    expect(parseExpectedIncome('{"v":1,"date":"2026-12-27","amount":1000}').repeat).toBe('none')
+    expect(parseExpectedIncome('{"v":1,"date":"2026-12-27","amount":1000,"repeat":7}').repeat).toBe('none')
+  })
+
+  it('validate messages', () => {
+    const today = '2026-12-18'
+    expect(validateExpectedIncome(PIN, today)).toEqual({ ok: true, errors: {} })
+    expect(validateExpectedIncome({ date: today, amount: 1, repeat: 'none' }, today)).toEqual({ ok: true, errors: {} })
+    expect(validateExpectedIncome({ date: '', amount: 1000, repeat: 'none' }, today)).toEqual({ ok: false, errors: { date: 'Pick a date' } })
+    expect(validateExpectedIncome({ date: '2026-13-01', amount: 1000, repeat: 'monthly' }, today).errors.date).toBe('Pick a date')
+    expect(validateExpectedIncome({ date: '2026-12-17', amount: 1000, repeat: 'none' }, today)).toEqual({
+      ok: false,
+      errors: { date: 'Pick today or a later date' },
+    })
+    // A monthly pin may start in the past: it rolls forward.
+    expect(validateExpectedIncome({ date: '2026-11-27', amount: 1000, repeat: 'monthly' }, today)).toEqual({ ok: true, errors: {} })
+    expect(validateExpectedIncome({ date: today, amount: 0, repeat: 'none' }, today)).toEqual({
+      ok: false,
+      errors: { amount: 'Enter an amount above zero' },
+    })
+    expect(validateExpectedIncome({ date: today, amount: NaN, repeat: 'none' }, today).errors.amount).toBe('Enter an amount above zero')
+    expect(validateExpectedIncome({ date: today, amount: '', repeat: 'none' }, today).errors.amount).toBe('Enter an amount above zero')
+    expect(validateExpectedIncome({ date: today, amount: 'lots', repeat: 'none' }, today).errors.amount).toBe('Enter an amount above zero')
+    expect(validateExpectedIncome({ date: today, amount: '420000', repeat: 'none' }, today)).toEqual({ ok: true, errors: {} })
+    expect(validateExpectedIncome({ date: null, amount: -1, repeat: 'none' }, today)).toEqual({
+      ok: false,
+      errors: { date: 'Pick a date', amount: 'Enter an amount above zero' },
+    })
+    expect(validateExpectedIncome(undefined, today).ok).toBe(false)
+  })
+
+  it('pinnedOccurrences for a one-off pin: in the window, and expired', () => {
+    const window = { today: '2026-12-18', to: '2027-02-01' }
+    expect(pinnedOccurrences({ ...PIN, repeat: 'none' }, window)).toEqual({ occurrences: ['2026-12-27'], expired: false })
+    expect(pinnedOccurrences({ ...PIN, date: '2026-12-18', repeat: 'none' }, window)).toEqual({ occurrences: ['2026-12-18'], expired: false })
+    expect(pinnedOccurrences({ ...PIN, date: '2026-12-17', repeat: 'none' }, window)).toEqual({ occurrences: [], expired: true })
+    expect(pinnedOccurrences({ ...PIN, date: '2027-02-02', repeat: 'none' }, window)).toEqual({ occurrences: [], expired: false })
+  })
+
+  it('pinnedOccurrences for a monthly pin rolls forward from a past date and lists to the horizon', () => {
+    const window = { today: '2026-12-18', to: '2027-02-01' }
+    expect(pinnedOccurrences(PIN, window)).toEqual({ occurrences: ['2026-12-27', '2027-01-27'], expired: false })
+    expect(pinnedOccurrences({ ...PIN, date: '2026-08-31' }, window)).toEqual({ occurrences: ['2026-12-31', '2027-01-31'], expired: false })
+    expect(pinnedOccurrences({ ...PIN, date: '2026-11-18' }, window)).toEqual({ occurrences: ['2026-12-18', '2027-01-18'], expired: false })
+    // The 31st stays the 31st after a short month.
+    expect(pinnedOccurrences({ ...PIN, date: '2027-01-31' }, { today: '2027-02-10', to: '2027-04-01' })).toEqual({
+      occurrences: ['2027-02-28', '2027-03-31'],
+      expired: false,
+    })
+  })
+
+  it('no pin, or an unreadable one, gives nothing', () => {
+    const window = { today: '2026-12-18', to: '2027-02-01' }
+    expect(pinnedOccurrences(null, window)).toEqual({ occurrences: [], expired: false })
+    expect(pinnedOccurrences({ date: 'soon', amount: 1, repeat: 'monthly' }, window)).toEqual({ occurrences: [], expired: false })
+    expect(pinnedOccurrences(PIN, { today: 'x', to: 'y' })).toEqual({ occurrences: [], expired: false })
+  })
+})
+
+describe('settledThrough', () => {
+  const today = '2026-12-18'
+
+  it('audit today gives yesterday', () => {
+    expect(settledThrough({ today, lastAuditDate: '2026-12-18' })).toBe('2026-12-17')
+    expect(settledThrough({ today, lastAuditDate: '2026-12-19' })).toBe('2026-12-17')
+  })
+
+  it('null gives yesterday', () => {
+    expect(settledThrough({ today, lastAuditDate: null })).toBe('2026-12-17')
+    expect(settledThrough({ today })).toBe('2026-12-17')
+    expect(settledThrough({ today, lastAuditDate: 'never' })).toBe('2026-12-17')
+  })
+
+  it('audit yesterday gives the day before yesterday', () => {
+    expect(settledThrough({ today, lastAuditDate: '2026-12-17' })).toBe('2026-12-16')
+  })
+
+  it('an audit a week ago is capped at three days back', () => {
+    expect(settledThrough({ today, lastAuditDate: '2026-12-16' })).toBe('2026-12-15')
+    expect(settledThrough({ today, lastAuditDate: '2026-12-15' })).toBe('2026-12-15')
+    expect(settledThrough({ today, lastAuditDate: '2026-12-11' })).toBe('2026-12-15')
+  })
+})
+
+describe('findSettlingRow', () => {
+  const today = '2026-12-18'
+  const occurrence = { date: '2026-12-20', amount: 4400, overdue: false, originalDate: null }
+  const rule = { today, lookBackDays: 5, tolerance: 0.05, match: () => true, used: new Set() }
+  const row = (id, date, amount, o = {}) => tx(id, date, amount, { recipient: 'Netflix', ...o })
+
+  it('finds a row of about the amount, dated from lookBackDays before the due date to today', () => {
+    const rows = [row(1, '2026-12-16', 4400)]
+    expect(findSettlingRow(occurrence, rows, rule)).toBe(rows[0])
+    expect(findSettlingRow(occurrence, [row(1, '2026-12-15', 4400)], rule)).not.toBeNull()
+    expect(findSettlingRow(occurrence, [row(1, '2026-12-14', 4400)], rule)).toBeNull()
+    expect(findSettlingRow(occurrence, [row(1, '2026-12-19', 4400)], rule)).toBeNull()
+  })
+
+  it('the amount must be within the tolerance of the expected one', () => {
+    expect(findSettlingRow(occurrence, [row(1, '2026-12-16', 4620)], rule)).not.toBeNull()
+    expect(findSettlingRow(occurrence, [row(1, '2026-12-16', 4180)], rule)).not.toBeNull()
+    expect(findSettlingRow(occurrence, [row(1, '2026-12-16', 4621)], rule)).toBeNull()
+    expect(findSettlingRow(occurrence, [row(1, '2026-12-16', 4179)], rule)).toBeNull()
+  })
+
+  it('match decides, used rows are skipped, and the first row that fits wins', () => {
+    const rows = [row(1, '2026-12-16', 4400, { recipient: 'Showmax' }), row(2, '2026-12-17', 4400), row(3, '2026-12-18', 4400)]
+    const netflix = (r) => r.recipient === 'Netflix'
+    expect(findSettlingRow(occurrence, rows, { ...rule, match: netflix })).toBe(rows[1])
+    expect(findSettlingRow(occurrence, rows, { ...rule, match: netflix, used: new Set([2]) })).toBe(rows[2])
+    expect(findSettlingRow(occurrence, rows, { ...rule, match: netflix, used: new Set([2, 3]) })).toBeNull()
+    expect(findSettlingRow(occurrence, rows, { ...rule, match: () => false })).toBeNull()
+  })
+
+  it('only near occurrences are checked: overdue ones and those due within the same number of days', () => {
+    const rows = [row(1, '2026-12-18', 4400)]
+    expect(findSettlingRow({ ...occurrence, date: '2026-12-23' }, rows, rule)).toBe(rows[0])
+    expect(findSettlingRow({ ...occurrence, date: '2026-12-24' }, rows, rule)).toBeNull()
+  })
+
+  it('an overdue occurrence is measured from its original date', () => {
+    const overdue = { date: today, amount: 4400, overdue: true, originalDate: '2026-12-14' }
+    expect(findSettlingRow(overdue, [row(1, '2026-12-09', 4400)], rule)).not.toBeNull()
+    expect(findSettlingRow(overdue, [row(1, '2026-12-08', 4400)], rule)).toBeNull()
+  })
+
+  it('junk gives null', () => {
+    expect(findSettlingRow(null, [row(1, '2026-12-16', 4400)], rule)).toBeNull()
+    expect(findSettlingRow(occurrence, null, rule)).toBeNull()
+    expect(findSettlingRow(occurrence, [null, row(1, '2026-12-16', 4400)], rule)).not.toBeNull()
+    expect(findSettlingRow({ date: 'soon', amount: 4400 }, [row(1, '2026-12-16', 4400)], rule)).toBeNull()
+  })
+})
+
+describe('buildEvents', () => {
+  const today = '2026-12-18'
+  const to = addDays(today, HORIZON_MAX_DAYS)
+
+  /** The inputs buildForecast will hand over, built the same way from a ledger. */
+  const eventsFor = (rows, { mode = 'live', pin = null, debts = [], goals = [], day = today } = {}) => {
+    const p = prep(rows)
+    const bills = detectRecurring(
+      p.spend.filter((r) => r.transaction_date >= addDays(day, -BILL_LOOKBACK_DAYS)),
+      day,
+    ).filter((c) => c.type === 'debit')
+    const incomes = detectIncome(
+      p.income.filter((r) => r.transaction_date >= addDays(day, -INCOME_LOOKBACK_DAYS)),
+      day,
+    )
+    return buildEvents({
+      today: day,
+      to: addDays(day, HORIZON_MAX_DAYS),
+      mode,
+      bills,
+      incomes,
+      pin,
+      debts,
+      paidByDebt: paidTotals(debts, rows),
+      goals,
+      transactions: rows,
+      prep: p,
+      liquidIds: LIQUID,
+    })
+  }
+  const brief = (e) => [e.date, e.direction, e.kind, e.label, e.amount]
+  const outs = (built) => built.events.filter((e) => e.direction === 'out')
+  const ins = (built) => built.events.filter((e) => e.direction === 'in')
+
+  const rent = (id, date, o = {}) => tx(id, date, 52000, { recipient: 'Landlord', category: 'Rent', ...o })
+  const RENT = [rent('r1', '2026-09-14'), rent('r2', '2026-10-14'), rent('r3', '2026-11-14')]
+
+  const salary = (id, date, amount, o = {}) =>
+    tx(id, date, amount, { type: 'credit', category: 'Cash Received', recipient: 'Halden Ltd', description: 'Salary', ...o })
+  /** The spec's salary: narration changes each month, pay day about the 28th, once two days late. */
+  const SALARY = [
+    salary('s1', '2026-09-28', 420000, { recipient: null, description: 'September salary' }),
+    salary('s2', '2026-10-30', 420000, { recipient: null, description: 'October salary' }),
+    salary('s3', '2026-11-27', 455000, { recipient: null, description: 'November salary' }),
+  ]
+
+  const AJO = { id: 'ajo1', direction: 'i_owe', kind: 'ajo', counterparty: 'Mama Tolu', contribution: 30000, cycle_size: 10, cycle_position: 4, due_date: '2026-12-15', payout_date: null, principal: 0, amount_paid: 0, settled: false }
+  const LOAN = { id: 'loan1', direction: 'i_owe', kind: 'loan', counterparty: 'Uncle Bayo', principal: 120000, amount_paid: 40000, monthly_payment: 20000, due_date: '2026-12-23', settled: false }
+
+  it('an empty ledger gives no events and an empty not-counted list', () => {
+    const built = eventsFor([])
+    expect(built.events).toEqual([])
+    expect(built.settledRowIds).toEqual(new Set())
+    expect(built.notCounted).toEqual({
+      receivables: [],
+      overdueDebts: [],
+      undatedDebts: 0,
+      lapsedBills: [],
+      lapsedIncome: [],
+      lateIncome: [],
+      pinArrived: null,
+      pinExpired: false,
+    })
+  })
+
+  it('a bill late within slack is due today, and the next one follows', () => {
+    const built = eventsFor(RENT)
+    expect(built.events).toEqual([
+      {
+        id: 'bill:landlord::gt::debit:2026-12-15',
+        date: today,
+        amount: 52000,
+        direction: 'out',
+        kind: 'bill',
+        label: 'Landlord',
+        source: 'detected',
+        certainty: 'detected',
+        overdue: true,
+        originalDate: '2026-12-15',
+        bankDate: null,
+        meta: { key: 'landlord::gt::debit' },
+      },
+      {
+        id: 'bill:landlord::gt::debit:2027-01-15',
+        date: '2027-01-15',
+        amount: 52000,
+        direction: 'out',
+        kind: 'bill',
+        label: 'Landlord',
+        source: 'detected',
+        certainty: 'detected',
+        overdue: false,
+        originalDate: null,
+        bankDate: null,
+        meta: { key: 'landlord::gt::debit' },
+      },
+    ])
+  })
+
+  it('(a) rent paid last week by an unreviewed LOW transfer is in the cluster, so no overdue rent event appears', () => {
+    const paid = rent('r4', '2026-12-14', { category: 'Uncategorized', confidence: 'LOW', reviewed: false })
+    const built = eventsFor([...RENT, paid])
+    expect(built.events.map(brief)).toEqual([['2027-01-13', 'out', 'bill', 'Landlord', 52000]])
+    expect(built.events.some((e) => e.overdue)).toBe(false)
+  })
+
+  it('(d) a bill paid from a different wallet this month is dropped and its row id is in settledRowIds', () => {
+    const netflix = (id, date, o = {}) => tx(id, date, 4400, { recipient: 'Netflix', category: 'Subscriptions', ...o })
+    const cluster = [netflix('n1', '2026-09-15'), netflix('n2', '2026-10-15'), netflix('n3', '2026-11-15')]
+    expect(eventsFor(cluster).events.map(brief)).toEqual([
+      [today, 'out', 'bill', 'Netflix', 4400],
+      ['2027-01-16', 'out', 'bill', 'Netflix', 4400],
+    ])
+
+    const built = eventsFor([...cluster, netflix('n4', '2026-12-16', { wallet_id: 'opay' })])
+    expect(built.events.map(brief)).toEqual([['2027-01-16', 'out', 'bill', 'Netflix', 4400]])
+    expect([...built.settledRowIds]).toEqual(['n4'])
+
+    // A payment to someone else, or of another size, settles nothing.
+    expect(eventsFor([...cluster, netflix('n4', '2026-12-16', { wallet_id: 'opay', recipient: 'Showmax' })]).events).toHaveLength(2)
+    expect(eventsFor([...cluster, tx('n4', '2026-12-16', 9900, { wallet_id: 'opay', recipient: 'Netflix' })]).events).toHaveLength(2)
+  })
+
+  it('a bill more than a cycle late is lapsed and listed, not forecast', () => {
+    const gym = (id, date) => tx(id, date, 8000, { recipient: 'I-Fitness', category: 'Personal Care' })
+    const built = eventsFor([gym('g1', '2026-10-01'), gym('g2', '2026-10-15'), gym('g3', '2026-10-29')])
+    expect(built.events).toEqual([])
+    expect(built.notCounted.lapsedBills).toEqual([{ label: 'I-Fitness', lastDate: '2026-10-29' }])
+  })
+
+  it('detected income has bankDate = date + lateDays', () => {
+    const built = eventsFor(SALARY)
+    expect(built.events).toEqual([
+      {
+        id: 'income:salary::gt:2026-12-28',
+        date: '2026-12-28',
+        amount: 420000,
+        direction: 'in',
+        kind: 'income',
+        label: 'Salary',
+        source: 'detected',
+        certainty: 'detected',
+        overdue: false,
+        originalDate: null,
+        bankDate: '2026-12-30',
+        meta: { key: 'salary::gt', interval: 'monthly', lateDays: 2 },
+      },
+      expect.objectContaining({ id: 'income:salary::gt:2027-01-28', date: '2027-01-28', bankDate: '2027-01-30' }),
+    ])
+    expect(built.notCounted.lateIncome).toEqual([])
+  })
+
+  it('late income has bankDate null and is listed in lateIncome', () => {
+    const rows = [salary('s1', '2026-09-16', 420000), salary('s2', '2026-10-16', 420000), salary('s3', '2026-11-16', 420000)]
+    const built = eventsFor(rows)
+    expect(built.events).toEqual([
+      {
+        id: 'income:halden ltd::gt:2026-12-16',
+        date: '2026-12-19',
+        amount: 420000,
+        direction: 'in',
+        kind: 'income',
+        label: 'Halden Ltd',
+        source: 'detected',
+        certainty: 'detected',
+        overdue: true,
+        originalDate: '2026-12-16',
+        bankDate: null,
+        meta: { key: 'halden ltd::gt', interval: 'monthly', lateDays: 0, late: true },
+      },
+      expect.objectContaining({ date: '2027-01-16', overdue: false, bankDate: '2027-01-16' }),
+    ])
+    expect(built.notCounted.lateIncome).toEqual([{ label: 'Halden Ltd', originalDate: '2026-12-16', amount: 420000 }])
+  })
+
+  it('a late income that arrived on another wallet is not expected again', () => {
+    const rows = [
+      salary('s1', '2026-09-16', 420000),
+      salary('s2', '2026-10-16', 420000),
+      salary('s3', '2026-11-16', 420000),
+      salary('s4', '2026-12-17', 420000, { wallet_id: 'opay' }),
+    ]
+    const built = eventsFor(rows)
+    expect(built.events.map(brief)).toEqual([['2027-01-16', 'in', 'income', 'Halden Ltd', 420000]])
+    expect(built.notCounted.lateIncome).toEqual([])
+    expect(built.settledRowIds.has('s4')).toBe(true)
+  })
+
+  it('income that has missed two cycles is lapsed and listed', () => {
+    const gig = (id, date) => salary(id, date, 50000, { recipient: 'Studio Nine', description: 'Weekly retainer' })
+    const built = eventsFor([gig('w1', '2026-10-02'), gig('w2', '2026-10-09'), gig('w3', '2026-10-16')])
+    expect(built.events).toEqual([])
+    expect(built.notCounted.lapsedIncome).toEqual([{ label: 'Studio Nine', lastDate: '2026-10-16' }])
+  })
+
+  it('a pinned income is a firm inflow counted on its own date', () => {
+    const built = eventsFor([], { pin: { date: '2026-12-20', amount: 420000, repeat: 'none' } })
+    expect(built.events).toEqual([
+      {
+        id: 'pin:2026-12-20',
+        date: '2026-12-20',
+        amount: 420000,
+        direction: 'in',
+        kind: 'income',
+        label: 'Expected income',
+        source: 'pinned',
+        certainty: 'firm',
+        overdue: false,
+        originalDate: null,
+        bankDate: '2026-12-20',
+        meta: { repeat: 'none' },
+      },
+    ])
+    expect(built.notCounted.pinArrived).toBeNull()
+    expect(built.notCounted.pinExpired).toBe(false)
+  })
+
+  it('(b) a pinned income that arrived two days early is not added again and pinArrived is set', () => {
+    const arrived = salary('p1', today, 415000, { recipient: 'Client', description: 'Invoice 14' })
+    const built = eventsFor([arrived], { pin: { date: '2026-12-20', amount: 420000, repeat: 'none' } })
+    expect(built.events).toEqual([])
+    expect(built.notCounted.pinArrived).toEqual({ date: today, amount: 415000 })
+    expect(built.settledRowIds.has('p1')).toBe(true)
+
+    // A credit of another size is not the pinned money.
+    const small = salary('p2', today, 90000, { recipient: 'Client' })
+    const still = eventsFor([small], { pin: { date: '2026-12-20', amount: 420000, repeat: 'none' } })
+    expect(still.events.map(brief)).toEqual([['2026-12-20', 'in', 'income', 'Expected income', 420000]])
+    expect(still.notCounted.pinArrived).toBeNull()
+  })
+
+  it('a one-off pin whose date has passed gives no event and says so', () => {
+    const built = eventsFor([], { pin: { date: '2026-12-10', amount: 420000, repeat: 'none' } })
+    expect(built.events).toEqual([])
+    expect(built.notCounted.pinExpired).toBe(true)
+  })
+
+  it('a monthly pin replaces detected income within 10 days', () => {
+    const built = eventsFor(SALARY, { pin: { date: '2026-12-25', amount: 400000, repeat: 'monthly' } })
+    expect(built.events.map((e) => [e.date, e.source, e.amount, e.bankDate])).toEqual([
+      ['2026-12-25', 'pinned', 400000, '2026-12-25'],
+      ['2027-01-25', 'pinned', 400000, '2027-01-25'],
+    ])
+  })
+
+  it('a one-off pin of a different amount does not replace the salary 6 days later', () => {
+    const built = eventsFor(SALARY, { pin: { date: '2026-12-22', amount: 150000, repeat: 'none' } })
+    expect(built.events.map((e) => [e.date, e.source, e.amount])).toEqual([
+      ['2026-12-22', 'pinned', 150000],
+      ['2026-12-28', 'detected', 420000],
+      ['2027-01-28', 'detected', 420000],
+    ])
+  })
+
+  it('a one-off pin of about the salary replaces only the cycle it sits beside', () => {
+    const built = eventsFor(SALARY, { pin: { date: '2026-12-24', amount: 430000, repeat: 'none' } })
+    expect(built.events.map((e) => [e.date, e.source, e.amount])).toEqual([
+      ['2026-12-24', 'pinned', 430000],
+      ['2027-01-28', 'detected', 420000],
+    ])
+  })
+
+  it('a pin that has arrived still stands in for the detected income of the same cycle', () => {
+    // The salary came early with a narration the detector does not tie to the cluster.
+    const arrived = salary('p1', today, 420000, { recipient: null, description: 'HLD/PAYROLL/1218' })
+    const built = eventsFor([...SALARY, arrived], { pin: { date: '2026-12-20', amount: 420000, repeat: 'none' } })
+    expect(built.notCounted.pinArrived).toEqual({ date: today, amount: 420000 })
+    expect(built.events.map((e) => [e.date, e.source])).toEqual([['2027-01-28', 'detected']])
+  })
+
+  it('(c) an ajo contribution due 3 days ago is due today, unless a matching debit is in the ledger', () => {
+    const without = eventsFor([], { debts: [AJO] })
+    expect(without.events).toEqual([
+      {
+        id: 'ajo:ajo1:2026-12-15',
+        date: today,
+        amount: 30000,
+        direction: 'out',
+        kind: 'ajo',
+        label: 'Mama Tolu',
+        source: 'debt',
+        certainty: 'firm',
+        overdue: true,
+        originalDate: '2026-12-15',
+        bankDate: null,
+        meta: { debtId: 'ajo1' },
+      },
+    ])
+
+    const paid = tx('a1', '2026-12-16', 30000, { category: 'Ajo / Esusu', recipient: 'Tolu Adeyemi' })
+    const built = eventsFor([paid], { debts: [AJO] })
+    expect(built.events).toEqual([])
+    expect(built.settledRowIds.has('a1')).toBe(true)
+
+    // By payee, when the bank prints the name the debt carries.
+    const byPayee = tx('a2', '2026-12-16', 30000, { category: 'Uncategorized', recipient: 'NIP/MAMA TOLU/1216' })
+    expect(eventsFor([byPayee], { debts: [{ ...AJO, match_payee: 'Mama Tolu' }] }).events).toEqual([])
+    expect(eventsFor([byPayee], { debts: [AJO] }).events).toHaveLength(1)
+
+    // A debit linked to another debt, a loan repayment, or a credit does not settle it.
+    expect(eventsFor([{ ...paid, debt_id: 'other' }], { debts: [AJO] }).events).toHaveLength(1)
+    expect(eventsFor([{ ...paid, category: 'Loan Repayment' }], { debts: [AJO] }).events).toHaveLength(1)
+    expect(eventsFor([{ ...paid, type: 'credit' }], { debts: [AJO] }).events).toHaveLength(1)
+    expect(eventsFor([{ ...paid, wallet_id: 'piggy' }], { debts: [AJO] }).events).toHaveLength(1)
+  })
+
+  it('(c) a loan instalment due in 5 days with a linked payment yesterday is dropped', () => {
+    expect(eventsFor([], { debts: [LOAN] }).events.map(brief)).toEqual([
+      ['2026-12-23', 'out', 'debt', 'Uncle Bayo', 20000],
+      ['2027-01-23', 'out', 'debt', 'Uncle Bayo', 20000],
+    ])
+    const paid = tx('l1', '2026-12-17', 20000, { category: 'Loan Repayment', recipient: 'Bayo A.', debt_id: 'loan1' })
+    const built = eventsFor([paid], { debts: [LOAN] })
+    expect(built.events.map(brief)).toEqual([['2027-01-23', 'out', 'debt', 'Uncle Bayo', 20000]])
+    expect(built.settledRowIds.has('l1')).toBe(true)
+  })
+
+  it('each row settles at most one occurrence', () => {
+    const second = { ...AJO, id: 'ajo2', counterparty: 'Office ajo' }
+    const paid = tx('a1', '2026-12-16', 30000, { category: 'Ajo / Esusu', recipient: 'Collector' })
+    const built = eventsFor([paid], { debts: [AJO, second] })
+    expect(built.events.map(brief)).toEqual([[today, 'out', 'ajo', 'Office ajo', 30000]])
+    expect([...built.settledRowIds]).toEqual(['a1'])
+  })
+
+  it('an ajo payout is an inflow counted on its own date, dropped once it has arrived', () => {
+    const debts = [{ ...AJO, due_date: null, payout_date: '2026-12-22' }]
+    expect(eventsFor([], { debts }).events).toEqual([
+      expect.objectContaining({ id: 'payout:ajo1:2026-12-22', date: '2026-12-22', amount: 300000, direction: 'in', kind: 'payout', label: 'Mama Tolu payout', bankDate: '2026-12-22' }),
+    ])
+    const arrived = salary('po', '2026-12-17', 300000, { recipient: 'Tolu Adeyemi', description: 'Ajo' })
+    expect(eventsFor([arrived], { debts }).events).toEqual([])
+  })
+
+  it('a debt-linked cluster is relabelled, capped by the outstanding amount, and suppresses the debt\'s own event', () => {
+    const pay = (id, date) => tx(id, date, 20000, { category: 'Loan Repayment', recipient: 'Bayo Adewale', debt_id: 'loan1' })
+    const rows = [pay('l1', '2026-09-20'), pay('l2', '2026-10-20'), pay('l3', '2026-11-20')]
+    // 90,000 borrowed, 60,000 repaid through the ledger: 30,000 left.
+    const debt = { ...LOAN, principal: 90000, amount_paid: 0, due_date: '2026-12-20' }
+    const built = eventsFor(rows, { debts: [debt] })
+    expect(built.events).toEqual([
+      {
+        id: 'bill:bayo adewale::gt::debit:2026-12-21',
+        date: '2026-12-21',
+        amount: 20000,
+        direction: 'out',
+        kind: 'debt',
+        label: 'Uncle Bayo',
+        source: 'detected',
+        certainty: 'detected',
+        overdue: false,
+        originalDate: null,
+        bankDate: null,
+        meta: { key: 'bayo adewale::gt::debit', debtId: 'loan1' },
+      },
+      expect.objectContaining({ date: '2027-01-21', amount: 10000, kind: 'debt', label: 'Uncle Bayo' }),
+    ])
+
+    // Fully repaid: the habit is not forecast at all.
+    expect(eventsFor(rows, { debts: [{ ...debt, principal: 60000 }] }).events).toEqual([])
+  })
+
+  it('a cluster linked to a rotating debt is capped at the rounds left, and keeps the payout', () => {
+    const pay = (id, date) => tx(id, date, 30000, { category: 'Ajo / Esusu', recipient: 'Tolu Adeyemi', debt_id: 'ajo1' })
+    const rows = [pay('a1', '2026-11-27'), pay('a2', '2026-12-04'), pay('a3', '2026-12-11')]
+    const debt = { ...AJO, cycle_position: 8, due_date: today, payout_date: '2027-01-05' }
+    const built = eventsFor(rows, { debts: [debt] })
+    expect(built.events.map(brief)).toEqual([
+      [today, 'out', 'ajo', 'Mama Tolu', 30000],
+      ['2026-12-25', 'out', 'ajo', 'Mama Tolu', 30000],
+      ['2027-01-01', 'out', 'ajo', 'Mama Tolu', 30000],
+      ['2027-01-05', 'in', 'payout', 'Mama Tolu payout', 300000],
+    ])
+    expect(outs(built).every((e) => e.meta.debtId === 'ajo1' && e.source === 'detected')).toBe(true)
+
+    // With no cycle size the number of rounds is not known: every occurrence stays.
+    const open = eventsFor(rows, { debts: [{ ...debt, cycle_size: null, payout_date: null }] })
+    expect(outs(open)).toHaveLength(7)
+  })
+
+  it('an unlinked bill within 5% and 5 days of a debt event is dropped once', () => {
+    const pay = (id, date) => tx(id, date, 20000, { category: 'Miscellaneous', recipient: 'Bayo Adewale' })
+    const rows = [pay('l1', '2026-09-20'), pay('l2', '2026-10-20'), pay('l3', '2026-11-20')]
+    expect(eventsFor(rows).events.map(brief)).toEqual([
+      ['2026-12-21', 'out', 'bill', 'Bayo Adewale', 20000],
+      ['2027-01-21', 'out', 'bill', 'Bayo Adewale', 20000],
+    ])
+
+    const oneOff = { ...LOAN, principal: 20500, amount_paid: 0, monthly_payment: null, due_date: '2026-12-24' }
+    expect(eventsFor(rows, { debts: [oneOff] }).events.map(brief)).toEqual([
+      ['2026-12-24', 'out', 'debt', 'Uncle Bayo', 20500],
+      ['2027-01-21', 'out', 'bill', 'Bayo Adewale', 20000],
+    ])
+
+    // Too far apart in days, or in amount: both stay.
+    expect(eventsFor(rows, { debts: [{ ...oneOff, due_date: '2026-12-27' }] }).events).toHaveLength(3)
+    expect(eventsFor(rows, { debts: [{ ...oneOff, principal: 26000 }] }).events).toHaveLength(3)
+  })
+
+  it('goal commitments are outflows in live mode', () => {
+    const goal = { id: 'g1', title: 'Emergency fund', metric: 'save_at_least', period: 'weekly', target_date: '2026-12-14', target_amount: 20000, completed: false }
+    const saved = tx('sv', '2026-12-15', 5000, { category: 'Savings Transfer' })
+    const built = eventsFor([saved], { goals: [goal] })
+    expect(built.events).toEqual([
+      {
+        id: 'goal:g1:2026-12-20',
+        date: '2026-12-20',
+        amount: 15000,
+        direction: 'out',
+        kind: 'goal',
+        label: 'Emergency fund',
+        source: 'goal',
+        certainty: 'firm',
+        overdue: false,
+        originalDate: null,
+        bankDate: null,
+        meta: { goalId: 'g1', period: 'weekly' },
+      },
+    ])
+  })
+
+  it('money owed to me, long-overdue loans and undated debts are listed, not counted', () => {
+    const debts = [
+      { id: 'd1', direction: 'owed_to_me', kind: 'loan', counterparty: 'Kunle', principal: 15000, amount_paid: 0, due_date: '2026-12-28' },
+      { id: 'd2', direction: 'i_owe', kind: 'loan', counterparty: 'Shop credit', principal: 9000, amount_paid: 0, due_date: '2026-10-20' },
+      { id: 'd3', direction: 'i_owe', kind: 'loan', counterparty: 'Sister', principal: 5000, amount_paid: 0, due_date: null },
+    ]
+    const built = eventsFor([], { debts })
+    expect(built.events).toEqual([])
+    expect(built.notCounted.receivables).toEqual([{ debtId: 'd1', label: 'Kunle', amount: 15000, date: '2026-12-28' }])
+    expect(built.notCounted.overdueDebts).toEqual([{ debtId: 'd2', label: 'Shop credit', amount: 9000, date: '2026-10-20' }])
+    expect(built.notCounted.undatedDebts).toBe(1)
+  })
+
+  it('replay mode has no debt, goal or pin events', () => {
+    const goal = { id: 'g1', title: 'Emergency fund', metric: 'save_at_least', period: 'weekly', target_date: '2026-12-14', target_amount: 20000, completed: false }
+    const options = { pin: { date: '2026-12-10', amount: 420000, repeat: 'none' }, debts: [AJO, LOAN, { id: 'd3', direction: 'i_owe', kind: 'loan', principal: 5000 }], goals: [goal] }
+    const live = eventsFor([...RENT, ...SALARY], options)
+    expect(live.events.map((e) => e.source).sort()).toEqual(['debt', 'debt', 'debt', 'detected', 'detected', 'detected', 'detected', 'goal'])
+    expect(live.notCounted.pinExpired).toBe(true)
+    expect(live.notCounted.undatedDebts).toBe(1)
+
+    const replay = eventsFor([...RENT, ...SALARY], { ...options, mode: 'replay' })
+    expect(replay.events.map(brief)).toEqual([
+      [today, 'out', 'bill', 'Landlord', 52000],
+      ['2026-12-28', 'in', 'income', 'Salary', 420000],
+      ['2027-01-15', 'out', 'bill', 'Landlord', 52000],
+      ['2027-01-28', 'in', 'income', 'Salary', 420000],
+    ])
+    expect(replay.notCounted).toEqual({
+      receivables: [],
+      overdueDebts: [],
+      undatedDebts: 0,
+      lapsedBills: [],
+      lapsedIncome: [],
+      lateIncome: [],
+      pinArrived: null,
+      pinExpired: false,
+    })
+  })
+
+  it('events are sorted by date, with inflows first on a day, then by label', () => {
+    const bill = (label, nextExpected) => ({ key: `${label.toLowerCase()}::gt::debit`, label, type: 'debit', amount: 1000, interval: 'monthly', lastDate: addDays(nextExpected, -30), nextExpected })
+    const income = { key: 'pay::gt', label: 'Pay', type: 'credit', amount: 5000, interval: 'monthly', lastDate: '2026-11-20', nextExpected: '2026-12-20', stepDays: 30, anchorDay: null, lateDays: 0 }
+    const built = buildEvents({
+      today,
+      to,
+      mode: 'live',
+      bills: [bill('Zeta', '2026-12-20'), bill('Alpha', '2026-12-20'), bill('Early', '2026-12-19'), { ...bill('Refund', '2026-12-19'), type: 'credit' }],
+      incomes: [income],
+      prep: prep([]),
+      liquidIds: LIQUID,
+    })
+    expect(built.events.map((e) => [e.date, e.label])).toEqual([
+      ['2026-12-19', 'Early'],
+      ['2026-12-20', 'Pay'],
+      ['2026-12-20', 'Alpha'],
+      ['2026-12-20', 'Zeta'],
+      ['2027-01-18', 'Early'],
+      ['2027-01-19', 'Pay'],
+      ['2027-01-19', 'Alpha'],
+      ['2027-01-19', 'Zeta'],
+    ])
+    expect(ins(built)).toHaveLength(2)
+  })
+
+  it('every event lies between today and the horizon', () => {
+    const built = eventsFor([...RENT, ...SALARY], { debts: [AJO, LOAN], pin: { date: '2026-12-27', amount: 420000, repeat: 'monthly' } })
+    expect(built.events.length).toBeGreaterThan(4)
+    for (const e of built.events) {
+      expect(e.date >= today && e.date <= to).toBe(true)
+      expect(Object.keys(e)).toEqual(['id', 'date', 'amount', 'direction', 'kind', 'label', 'source', 'certainty', 'overdue', 'originalDate', 'bankDate', 'meta'])
+    }
+  })
+
+  it('junk input gives no events and does not throw', () => {
+    expect(buildEvents().events).toEqual([])
+    expect(buildEvents({ today: 'x', to: 'y' }).events).toEqual([])
+    expect(buildEvents({ today, to, bills: [null, {}], incomes: [null, {}], debts: [null], goals: [null], pin: { date: 'soon' } }).events).toEqual([])
   })
 })
