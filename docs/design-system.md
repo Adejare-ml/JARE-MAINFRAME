@@ -61,7 +61,7 @@ Money is always Inter weight 500+, through `Money` or `Readout` (they force `fon
 | `Icon` | `name, size=20, className, title` | 77 inline-SVG glyphs (see `/__kit`). Names are 8 characters max. Decorative unless `title`. |
 | `Panel` | `label, meta, action, flush, tone, className` | Bordered surface with the header strip (mono label, data meta, action, rule below). `flush` drops body padding for row lists. `tone="warn"/"danger"` adds a 2px left rule. |
 | `PageHeader` | `title, meta, actions` | Title step, data-step meta above it, actions on the right. |
-| `Readout` | `value, kind='naira'\|'number'\|'percent', label, unit, size='display'\|'figure', tone, sub` | Applies the naira overflow rule (below); exact value in `title`/`aria-label`. |
+| `Readout` | `value, kind='naira'\|'number'\|'percent', label, unit, size='display'\|'figure', tone, sub, whole` | Applies the naira overflow rule (below); exact value in `title`/`aria-label`. `whole` drops kobo at figure size, for estimates. |
 | `Money` | `amount, kobo=true, sign=false, tone, className` | Inline amount, `.money` for zen mode, U+2212 for negatives, `sign` adds `+`. |
 | `Stat` | `label, value, tone` | Label over value, for grids. Pass `<Money>` as the value. |
 | `ListRow` / `ListRows` | `leading, title, subtitle, meta, trailing, onClick, to, isNew, wrap, label` | Title truncates, trailing never shrinks. `to` renders a Link, `onClick` a button. `isNew` plays the row-insertion motion. `wrap` lets the subtitle take two lines. Wrap rows in `<ListRows>` inside a `flush` Panel. |
@@ -75,6 +75,7 @@ Money is always Inter weight 500+, through `Money` or `Readout` (they force `fon
 | `Provenance` | `source, at` | "GTBank alert · 09:41" from `transactions.source` and `transaction_time`. Renders nothing when there is nothing true to say. |
 | `ProgressBar` | `value, max=100, tone, label` | 4px track. |
 | `CategoryMark` | `category, size='md'\|'sm'` | 16px glyph in a 28px surface-2 tile, beside the plain category name. |
+| `TimeSeries` | `label (required), history, forecast, events, low, axisLabels, variant='full'\|'compact', onScrub, width` | A balance over time: recorded history, a dashed forecast with its usual range, a rail of dated payments, a ring on the low point. 1:1 pixels, text in HTML, a text summary is built in. With `onScrub` it is a slider (hover, drag, arrow keys). Geometry and scrub logic in `src/lib/timeseries.js`. |
 
 Restyled with unchanged APIs: `Badge` (now takes `tone`), `EmptyState` (ignores `icon`), `ErrorState`, `Sheet`, `ToastContainer`, `Skeleton`, `PageSkeleton`, `ProgressRing` (pass `color="var(--color-warn)"` etc.), `WalletCard`, `CategoryBreakdown`, `CategoryPickerList`, `CategoryPickerSheet`, `MonthRecap`, `NetWorthSparkline`, `QuickLog`, `SchemaBanner`, `ZenModeToggle`.
 
@@ -89,6 +90,18 @@ Figures never wrap, truncate or scroll. `Readout` at `display`: whole naira; 32p
 ## Motion
 
 CSS only, transform and opacity, transitions over keyframes. Tokens: `--ease-out`, `--ease-standard`, `--dur-press` 120ms, `--dur-state` 180ms, `--dur-sheet` 260ms. What moves: button press (`.press`, built into Button/IconButton), sheets, toasts, rows inserted after mount (`ListRow isNew`, or `.row-enter`), the one-time sync pulse, progress changes, the segmented indicator, and the kept shake / milestone / check-pop. Nothing animates on page load: `.animate-fade-in` and `.animate-slide-up` are no-ops now, so delete them from your page. No count-ups, staggers, shimmer, hover scale or looping pulses (`animate-pulse` included). Reduced motion turns transforms off.
+
+## Charts
+
+One chart primitive, `TimeSeries`; `NetWorthSparkline` is its compact form. The rules it follows, for any chart added later:
+
+- Recorded values are a solid `foreground` line. Forecasts are dashed `muted`: recorded money is ink, expected money is pencil.
+- A range is a `surface-2` fill with 1px `border` edges.
+- Rules and rails are `border`, never `surface-2` (that is 1.1:1 on a card). The zero rule is solid `border-strong`.
+- `accent` is only for money in. `warn` and `danger` appear only on the low marker, and always with words beside it that say the same thing.
+- Draw 1:1 into the measured width. No `preserveAspectRatio`, so circles stay round and 1px stays 1px; 1px lines sit on half pixels.
+- Every label is HTML laid over the drawing, at 12px or more, so the type steps and zen mode apply. Margin figures carry `.money`.
+- Scrubbing writes the crosshair straight to the DOM in the pointer event. Nothing in a chart animates: no reveal, no transition.
 
 ## Status rail
 
