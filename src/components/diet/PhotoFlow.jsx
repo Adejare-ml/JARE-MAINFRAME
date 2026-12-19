@@ -7,7 +7,7 @@ import { SLOT_LABELS, slotForHour, localHour } from '../../lib/diet/totals'
 import { needsCoach } from '../../lib/diet/coach'
 import { hasColumn } from '../../lib/schema'
 import { toast } from '../../lib/toast'
-import { confirmBuzz } from '../../lib/haptics'
+import { haptics } from '../../lib/haptics'
 import { supabase } from '../../lib/supabase'
 import { uploadPhoto, analyzePhoto, acceptPhotoMeal, discardPhotoMeal, photoUrl, loadEstimates, coachMeal } from './api'
 import VerdictBadge from './VerdictBadge'
@@ -129,7 +129,7 @@ export default function PhotoFlow({ file = null, meal = null, lib, todayLogs = [
       // Verdict and reason change no calorie, so the owner's role may write them (054).
       if (!meal) await supabase.from('meal_logs').update({ verdict: verdict.verdict, reason: verdict.reason }).eq('id', result.mealId)
       if (needsCoach({ source: 'photo' }) && hasColumn('meal_logs.coach')) coachMeal(result.mealId)
-      confirmBuzz()
+      haptics.confirm()
       if (!meal || unaccepted) toast.success(`${Number(saved.kcal ?? totals.kcal).toLocaleString()} kcal logged`)
       onDone?.(saved)
     } catch (err) {

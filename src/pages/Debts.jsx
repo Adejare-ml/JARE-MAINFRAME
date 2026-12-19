@@ -21,7 +21,7 @@ import Label from '../components/ui/Label'
 import { Input } from '../components/ui/Field'
 import { DebtsSkeleton } from '../components/ui/PageSkeleton'
 import { openQuickLog } from '../components/ui/QuickLog'
-import { confirmBuzz } from '../lib/haptics'
+import { haptics } from '../lib/haptics'
 import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh'
 import {
   DIRECTIONS,
@@ -225,7 +225,7 @@ export default function Debts() {
         : await supabase.from('debts').insert(payload)
       if (error) throw error
 
-      confirmBuzz()
+      haptics.confirm()
       toast.success(editing ? 'Updated' : 'Added')
       fetchDebts()
 
@@ -252,7 +252,7 @@ export default function Debts() {
 
     if (error) toast.error('Failed to update: ' + error.message)
     else {
-      if (!debt.settled) confirmBuzz()
+      if (!debt.settled) haptics.confirm()
       toast.success(debt.settled ? 'Reopened' : 'Marked settled')
       fetchDebts()
     }

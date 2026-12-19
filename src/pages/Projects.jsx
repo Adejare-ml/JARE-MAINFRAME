@@ -20,7 +20,7 @@ import Label from '../components/ui/Label'
 import Icon from '../components/ui/Icon'
 import { Field, Input, controlClasses } from '../components/ui/Field'
 import TaskCheck from '../components/daily/TaskCheck'
-import { confirmBuzz } from '../lib/haptics'
+import { haptics } from '../lib/haptics'
 import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh'
 import { hasColumn } from '../lib/schema'
 import { startOfMonth, toDateOnly } from '../lib/queries'
@@ -216,7 +216,7 @@ export default function Projects() {
         if (error) throw error
       }
 
-      confirmBuzz()
+      haptics.confirm()
       toast.success(editing ? 'Updated' : 'Added')
       fetchProjects()
       setJustSaved(true)
@@ -243,7 +243,7 @@ export default function Projects() {
       .eq('id', project.id)
     if (error) toast.error('Failed to update: ' + error.message)
     else {
-      if (status === 'complete') confirmBuzz()
+      if (status === 'complete') haptics.confirm()
       toast.success(status === 'complete' ? 'Marked complete' : 'Reopened')
       fetchProjects()
     }
@@ -257,7 +257,7 @@ export default function Projects() {
       .eq('id', m.id)
     if (error) toast.error('Failed to update: ' + error.message)
     else {
-      if (completed) confirmBuzz()
+      if (completed) haptics.confirm()
       fetchProjects()
     }
   }
@@ -269,7 +269,7 @@ export default function Projects() {
         const { error } = await supabase.from('projects').update(carryOverPayload(p, thisMonth)).eq('id', p.id)
         if (error) throw error
       }
-      confirmBuzz()
+      haptics.confirm()
       toast.success(`Carried ${candidates.length} project${candidates.length === 1 ? '' : 's'} into this month`)
       fetchProjects()
     } catch (err) {

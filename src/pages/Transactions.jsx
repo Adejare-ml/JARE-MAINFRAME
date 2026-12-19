@@ -29,7 +29,7 @@ import { validateCorrection, isMissingFunctionError } from '../lib/corrections'
 import { ruleFromTransaction, findMatchingRule, likeLiteral, ruleExplanation } from '../lib/categoryRules'
 import { hasColumn } from '../lib/schema'
 import { pendingTransactions } from '../lib/pendingTransactions'
-import { confirmBuzz } from '../lib/haptics'
+import { haptics } from '../lib/haptics'
 import { resolveSwipe } from '../lib/swipeGesture'
 import CategoryPickerSheet from '../components/ui/CategoryPickerSheet'
 import Icon from '../components/ui/Icon'
@@ -685,7 +685,7 @@ export default function Transactions() {
         voided: true,
       })
 
-      confirmBuzz()
+      haptics.warn()
       toast.success('Transaction voided', {
         duration: 5000,
         action: { label: 'Undo', onClick: () => handleUnvoid(txn) },

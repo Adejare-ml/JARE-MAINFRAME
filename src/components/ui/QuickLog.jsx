@@ -5,7 +5,7 @@ import { groupedCategories } from '../../lib/categories';
 import { formatNairaSigned } from '../../lib/formatters';
 import { toDateOnly } from '../../lib/queries';
 import { pendingTransactions } from '../../lib/pendingTransactions';
-import { confirmBuzz } from '../../lib/haptics';
+import { haptics } from '../../lib/haptics';
 import { isMissingFunctionError } from '../../lib/corrections';
 import { isValidDate } from '../../lib/normalize';
 import { transferCategories, validateTransfer } from '../../lib/transfers';
@@ -159,7 +159,7 @@ export default function QuickLog() {
   };
 
   const finishLogged = (message) => {
-    confirmBuzz();
+    haptics.confirm();
     toast.success(message);
     // A brief checkmark before the sheet closes, rather than it just
     // vanishing -- long enough to read as a confirmation, short enough to
