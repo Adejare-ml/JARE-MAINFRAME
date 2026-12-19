@@ -8,6 +8,7 @@ import BottomNav from '../src/components/layout/BottomNav.jsx'
 import AmountField from '../src/components/ui/AmountField.jsx'
 import ListRow from '../src/components/ui/ListRow.jsx'
 import Segmented from '../src/components/ui/Segmented.jsx'
+import SwipeRow from '../src/components/ui/SwipeRow.jsx'
 
 /**
  * Markup of the shared primitives, rendered to a string (no DOM in this
@@ -231,5 +232,43 @@ describe('press feedback', () => {
     const buttons = source.match(/<button[\s\S]*?>\n/g) ?? []
     expect(buttons).toHaveLength(2)
     for (const b of buttons) expect(b).toMatch(/className="press /)
+  })
+})
+
+describe('SwipeRow', () => {
+  const action = createElement('button', { type: 'button', className: 'w-full' }, 'Void')
+  const child = createElement('p', { className: 'row-body' }, 'Row')
+
+  it('SwipeRow renders its action behind a pan-y slide element', () => {
+    const html = render(createElement(SwipeRow, { action, className: 'extra' }, child))
+    const all = tags(html)
+    // The clip, then the action, then the slide: later in the document is
+    // nearer the eye, so the slide covers the action until it moves.
+    expect(all.map((t) => t.match(/^<(\w+)/)[1])).toEqual(['div', 'div', 'button', 'div', 'p'])
+    const [outer, actionWrap, , slide] = all
+    expect(hasClass(outer, 'relative')).toBe(true)
+    expect(hasClass(outer, 'overflow-hidden')).toBe(true)
+    expect(hasClass(outer, 'extra')).toBe(true)
+    expect(attr(actionWrap, 'class')).toBe('absolute inset-y-0 right-0 flex')
+    expect(attr(actionWrap, 'style')).toBe('width:80px')
+    // .swipe-row-slide is `touch-action: pan-y` in index.css: the page
+    // scrolls vertically, and a sideways move is the row's.
+    expect(hasClass(slide, 'swipe-row-slide')).toBe(true)
+    expect(hasClass(slide, 'relative')).toBe(true)
+    // No style prop: the gesture writes the transform straight onto it.
+    expect(attr(slide, 'style')).toBeUndefined()
+    expect(html).toContain('<p class="row-body">Row</p></div></div>')
+
+    const css = readFileSync(new URL('../src/index.css', import.meta.url), 'utf8')
+    expect(css).toMatch(/\.swipe-row-slide\s*\{\s*touch-action:\s*pan-y;\s*\}/)
+  })
+
+  it('sizes the action wrapper from actionWidth and leaves it out with no action', () => {
+    const wide = tags(render(createElement(SwipeRow, { action, actionWidth: 96 }, child)))
+    expect(attr(wide[1], 'style')).toBe('width:96px')
+
+    const bare = tags(render(createElement(SwipeRow, {}, child)))
+    expect(bare.map((t) => t.match(/^<(\w+)/)[1])).toEqual(['div', 'div', 'p'])
+    expect(hasClass(bare[1], 'swipe-row-slide')).toBe(true)
   })
 })
