@@ -21,15 +21,16 @@ import Label from './Label'
  * @param {'display'|'figure'} [props.size]
  * @param {'default'|'muted'|'positive'|'warn'|'danger'} [props.tone]
  * @param {React.ReactNode} [props.sub] - one body-sm line under the figure
+ * @param {boolean} [props.whole] - whole naira at figure size, for estimates
  */
-export default function Readout({ value, kind = 'naira', label, unit, size = 'figure', tone = 'default', sub }) {
+export default function Readout({ value, kind = 'naira', label, unit, size = 'figure', tone = 'default', sub, whole = false }) {
   const n = Number(value)
   let text
   let exact
   if (kind === 'naira') {
-    exact = formatNairaSigned(n)
+    exact = whole ? formatNairaWhole(n) : formatNairaSigned(n)
     if (size === 'display') text = Math.abs(n) >= 1e9 ? formatNairaCompact(n) : formatNairaWhole(n)
-    else text = formatNairaSigned(n, { kobo: Math.abs(n) < 100000 })
+    else text = formatNairaSigned(n, { kobo: !whole && Math.abs(n) < 100000 })
   } else if (kind === 'percent') {
     text = `${Number.isFinite(n) ? Math.round(n) : 0}%`
     exact = text
