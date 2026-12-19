@@ -40,6 +40,11 @@ import {
   lowPoint,
   firstBelowZero,
   dailyAllowance,
+  snapshotUsable,
+  closeOfDay,
+  liquidHistory,
+  historyWindowDays,
+  buildForecast,
 } from '../src/lib/forecast.js'
 import { addDays } from '../src/lib/dayMath.js'
 import { detectRecurring } from '../src/lib/recurring.js'
@@ -1561,5 +1566,602 @@ describe('dailyAllowance', () => {
     expect(dailyAllowance({ startBalance: 1000, today: 'x', horizonEnd: 'y', events: [] })).toEqual(zero)
     expect(dailyAllowance({ startBalance: 1000, today: '2026-12-18', horizonEnd: '2026-12-17', events: [] })).toEqual(zero)
     expect(allow([null, {}, { direction: 'in', amount: 5 }]).perDay).toBe(Math.floor(212860 / 17))
+  })
+})
+
+/** A balance snapshot as snapshot.mjs writes it: dated D, written at 10:00 UTC on D+1. */
+const snap = (date, byWallet, o = {}) => ({
+  snapshot_date: date,
+  total_balance: Object.values(byWallet || {}).reduce((sum, v) => sum + Number(v), 0),
+  by_wallet: byWallet,
+  created_at: `${addDays(date, 1)}T10:00:00Z`,
+  ...o,
+})
+
+describe('snapshotUsable', () => {
+  it('a snapshot created at 10:00 UTC the next day is usable', () => {
+    expect(snapshotUsable(snap('2026-12-10', { gt: 100000 }))).toBe(true)
+  })
+
+  it('one created two days later is not (the old script ran late)', () => {
+    expect(snapshotUsable(snap('2026-12-10', { gt: 100000 }, { created_at: '2026-12-12T10:00:00Z' }))).toBe(false)
+    expect(snapshotUsable(snap('2026-12-10', { gt: 100000 }, { created_at: '2026-12-10T22:00:00Z' }))).toBe(false)
+  })
+
+  it('the day is read in Lagos time', () => {
+    // 23:30 UTC on the 10th is already the 11th in Lagos; 23:30 UTC on the 11th is the 12th.
+    expect(snapshotUsable(snap('2026-12-10', { gt: 1 }, { created_at: '2026-12-10T23:30:00Z' }))).toBe(true)
+    expect(snapshotUsable(snap('2026-12-10', { gt: 1 }, { created_at: '2026-12-11T23:30:00Z' }))).toBe(false)
+  })
+
+  it('an empty or missing by_wallet is not usable', () => {
+    expect(snapshotUsable(snap('2026-12-10', {}))).toBe(false)
+    expect(snapshotUsable(snap('2026-12-10', null))).toBe(false)
+    expect(snapshotUsable({ snapshot_date: '2026-12-10', created_at: '2026-12-11T10:00:00Z' })).toBe(false)
+  })
+
+  it('a missing created_at is usable', () => {
+    expect(snapshotUsable(snap('2026-12-10', { gt: 100000 }, { created_at: null }))).toBe(true)
+    expect(snapshotUsable({ snapshot_date: '2026-12-10', by_wallet: { gt: 5 } })).toBe(true)
+  })
+
+  it('junk is not usable', () => {
+    expect(snapshotUsable(null)).toBe(false)
+    expect(snapshotUsable({})).toBe(false)
+    expect(snapshotUsable(snap('10 Dec', { gt: 1 }))).toBe(false)
+    expect(snapshotUsable(snap('2026-12-10', { gt: 1 }, { created_at: 'yesterday' }))).toBe(false)
+  })
+})
+
+describe('closeOfDay', () => {
+  const D = '2026-12-10'
+  const byWallet = { gt: 520000, opay: 20000, piggy: 300000 }
+  const IDS = new Set(['gt', 'opay'])
+
+  it('sums by_wallet over the ids', () => {
+    expect(closeOfDay(snap(D, byWallet), [], IDS)).toBe(540000)
+    expect(closeOfDay(snap(D, byWallet), [], ['gt'])).toBe(520000)
+    expect(closeOfDay(snap(D, { gt: '1500.50', opay: 20 }), [], IDS)).toBe(1520.5)
+  })
+
+  it('subtracts a credit dated the next day and created before the snapshot', () => {
+    const salary = tx('s', '2026-12-11', 420000, { type: 'credit', category: 'Cash Received', created_at: '2026-12-11T05:00:00Z' })
+    expect(closeOfDay(snap(D, byWallet), [salary], IDS)).toBe(120000)
+  })
+
+  it('leaves alone one created after it', () => {
+    const salary = tx('s', '2026-12-11', 420000, { type: 'credit', category: 'Cash Received', created_at: '2026-12-11T11:00:00Z' })
+    expect(closeOfDay(snap(D, byWallet), [salary], IDS)).toBe(540000)
+  })
+
+  it('adds back a debit dated the next day that the snapshot already holds', () => {
+    const early = tx('e', '2026-12-11', 2500, { created_at: '2026-12-11T07:15:00Z' })
+    expect(closeOfDay(snap(D, byWallet), [early], IDS)).toBe(542500)
+  })
+
+  it('only rows after the day, on these wallets, that count', () => {
+    const before = { created_at: '2026-12-11T05:00:00Z' }
+    const rows = [
+      tx('same', D, 9000, before),
+      tx('other', '2026-12-11', 9000, { ...before, wallet_id: 'piggy' }),
+      tx('nowallet', '2026-12-11', 9000, { ...before, wallet_id: null }),
+      tx('void', '2026-12-11', 9000, { ...before, voided: true }),
+      tx('undated', '2026-12-11', 9000, { created_at: null }),
+      tx('junk', 'soon', 9000, before),
+      null,
+    ]
+    expect(closeOfDay(snap(D, byWallet), rows, IDS)).toBe(540000)
+  })
+
+  it('a snapshot with no created_at is taken as written at 10:00 UTC the next day', () => {
+    const early = tx('e', '2026-12-11', 2500, { created_at: '2026-12-11T09:59:00Z' })
+    const late = tx('l', '2026-12-11', 4000, { created_at: '2026-12-11T10:01:00Z' })
+    expect(closeOfDay(snap(D, byWallet, { created_at: null }), [early, late], IDS)).toBe(542500)
+  })
+
+  it('is null when no id is in by_wallet', () => {
+    expect(closeOfDay(snap(D, byWallet), [], new Set(['cash']))).toBeNull()
+    expect(closeOfDay(snap(D, byWallet), [], new Set())).toBeNull()
+    expect(closeOfDay(snap(D, {}), [], IDS)).toBeNull()
+    expect(closeOfDay(null, [], IDS)).toBeNull()
+    expect(closeOfDay(snap(D, byWallet), [])).toBeNull()
+  })
+})
+
+describe('liquidHistory', () => {
+  const IDS = new Set(['gt', 'opay'])
+  const SNAPS = [
+    snap('2026-12-10', { gt: 100000, opay: 20000, piggy: 300000 }),
+    snap('2026-12-11', { gt: 90000, piggy: 300000 }),
+    // The 12th was never written.
+    snap('2026-12-13', { gt: 80000, opay: 15000 }, { created_at: '2026-12-16T10:00:00Z' }),
+    snap('2026-12-14', { gt: 70000, opay: 15000 }),
+    snap('2026-12-15', {}),
+  ]
+
+  it('non-strict sums the ids present and lists only the days it has', () => {
+    expect(liquidHistory(SNAPS, IDS)).toEqual([
+      { date: '2026-12-10', value: 120000 },
+      { date: '2026-12-11', value: 90000 },
+      { date: '2026-12-13', value: 95000 },
+      { date: '2026-12-14', value: 85000 },
+    ])
+  })
+
+  it('keeps to the window and comes back in date order', () => {
+    const shuffled = [SNAPS[3], SNAPS[0], SNAPS[2], SNAPS[1]]
+    expect(liquidHistory(shuffled, IDS, { from: '2026-12-11', to: '2026-12-13' })).toEqual([
+      { date: '2026-12-11', value: 90000 },
+      { date: '2026-12-13', value: 95000 },
+    ])
+  })
+
+  it('strict gives every day of the window, null when an id is missing or the snapshot is not usable', () => {
+    expect(liquidHistory(SNAPS, IDS, { from: '2026-12-09', to: '2026-12-15', strict: true })).toEqual([
+      { date: '2026-12-09', value: null },
+      { date: '2026-12-10', value: 120000 },
+      { date: '2026-12-11', value: null },
+      { date: '2026-12-12', value: null },
+      { date: '2026-12-13', value: null },
+      { date: '2026-12-14', value: 85000 },
+      { date: '2026-12-15', value: null },
+    ])
+  })
+
+  it('takes out what the snapshot already holds of the next day', () => {
+    const salary = tx('s', '2026-12-11', 50000, { type: 'credit', category: 'Cash Received', created_at: '2026-12-11T05:00:00Z' })
+    expect(liquidHistory(SNAPS, IDS, { from: '2026-12-10', to: '2026-12-10', rows: [salary] })).toEqual([{ date: '2026-12-10', value: 70000 }])
+    expect(liquidHistory(SNAPS, IDS, { from: '2026-12-10', to: '2026-12-10', rows: [salary], strict: true })).toEqual([{ date: '2026-12-10', value: 70000 }])
+  })
+
+  it('nothing to read gives []', () => {
+    expect(liquidHistory([], IDS)).toEqual([])
+    expect(liquidHistory(null, IDS, { from: '2026-12-10', to: '2026-12-09', strict: true })).toEqual([])
+    expect(liquidHistory(SNAPS, new Set(['cash']))).toEqual([])
+    expect(liquidHistory([null, {}, { snapshot_date: 'x', by_wallet: { gt: 1 } }], IDS)).toEqual([])
+    expect(liquidHistory(SNAPS, IDS, { strict: true })).toEqual([])
+  })
+})
+
+describe('historyWindowDays', () => {
+  it('is half the horizon, between 7 and 15 days', () => {
+    expect(historyWindowDays(16)).toBe(8)
+    expect(historyWindowDays(45)).toBe(15)
+    expect(historyWindowDays(10)).toBe(7)
+    expect(historyWindowDays(30)).toBe(15)
+    expect(historyWindowDays(17)).toBe(9)
+    expect(historyWindowDays()).toBe(7)
+  })
+})
+
+describe('buildForecast', () => {
+  const today = '2026-12-18'
+  const START = 182450.75 + 23910 + 6500
+
+  /** Ordinary spending, one row a day at a different shop: 6,000 and 12,000 on alternate days. */
+  const dailySpend = ({ from = 60, upTo = 1, o = () => ({}) } = {}) => {
+    const rows = []
+    for (let back = from; back >= upTo; back--) rows.push(tx(`d${back}`, addDays(today, -back), back % 2 ? 6000 : 12000, o(back)))
+    return rows
+  }
+  const rent = (id, date, o = {}) => tx(id, date, 52000, { recipient: 'Landlord', category: 'Rent', ...o })
+  const RENT = [rent('r1', '2026-09-25'), rent('r2', '2026-10-25'), rent('r3', '2026-11-24')]
+  /** The salary as the Routine files it: a Cash Received credit whose narration changes each month. */
+  const salary = (id, date, month, o = {}) =>
+    tx(id, date, 420000, { type: 'credit', category: 'Cash Received', recipient: 'Halden Ltd', description: `${month} salary`, ...o })
+  const SALARY = [salary('s1', '2026-09-27', 'September'), salary('s2', '2026-10-27', 'October'), salary('s3', '2026-11-27', 'November')]
+  const LEDGER = [...dailySpend(), ...RENT, ...SALARY]
+  const LOAN = { id: 'loan1', direction: 'i_owe', kind: 'loan', counterparty: 'Uncle Bayo', principal: 120000, amount_paid: 40000, monthly_payment: 20000, due_date: '2026-12-23', settled: false }
+  const AJO = { id: 'ajo1', direction: 'i_owe', kind: 'ajo', counterparty: 'Mama Tolu', contribution: 30000, cycle_size: 10, cycle_position: 4, due_date: '2026-12-22', payout_date: null, principal: 0, amount_paid: 0, settled: false }
+
+  const forecast = (over = {}) => buildForecast({ today, now: NOW, wallets: WALLETS, transactions: LEDGER, ...over })
+  const brief = (e) => [e.date, e.direction, e.kind, e.label, e.amount]
+  const onDay = (fc, date) => fc.days.find((d) => d.date === date)
+
+  it('is ok on a generated two-month ledger with a monthly Cash Received salary', () => {
+    const fc = forecast()
+    expect(fc.status).toBe('ok')
+    expect(Object.keys(fc)).toEqual([
+      'status', 'today', 'mode', 'horizon', 'coverage', 'startBalance', 'gone', 'dayZeroSpend', 'openDays', 'baseline', 'bills',
+      'incomes', 'events', 'arrival', 'incomeSource', 'days', 'low', 'lowBand', 'firstNegative', 'allowance', 'notCounted', 'quality', 'history',
+    ])
+    expect(fc).toMatchObject({ today, mode: 'live', startBalance: START, gone: 0, dayZeroSpend: 9000, openDays: 1, incomeSource: 'detected' })
+    expect(fc.coverage.covered.map((w) => w.name)).toEqual(['GTBank', 'OPay', 'Cash'])
+
+    expect(fc.baseline).toEqual({ insufficient: false, days: 56, from: '2026-10-23', to: '2026-12-17', typical: 9000, sd: 3000, cap: 12000, total: 504000 })
+    expect(fc.bills.map((c) => [c.key, c.amount, c.interval, c.nextExpected])).toEqual([['landlord::gt::debit', 52000, 'monthly', '2026-12-24']])
+    expect(fc.incomes.map((c) => [c.key, c.amount, c.interval, c.nextExpected, c.lateDays])).toEqual([['halden ltd::gt', 420000, 'monthly', '2026-12-27', 0]])
+
+    expect(fc.arrival).toEqual({ date: '2026-12-27', amount: 420000, label: 'Halden Ltd', source: 'detected', kind: 'income', lateDays: 0, bankDate: '2026-12-27' })
+    expect(fc.horizon).toEqual({ days: 16, end: '2027-01-03', mode: 'arrival' })
+    // The rent after next (24 Jan) is past the horizon.
+    expect(fc.events.map(brief)).toEqual([
+      ['2026-12-24', 'out', 'bill', 'Landlord', 52000],
+      ['2026-12-27', 'in', 'income', 'Halden Ltd', 420000],
+    ])
+
+    expect(fc.days).toHaveLength(17)
+    expect(fc.days[0]).toMatchObject({ date: today, pre: START - 9000, value: START - 9000, low: START - 12000, high: START - 6000 })
+    expect(onDay(fc, '2026-12-24').value).toBe(START - 7 * 9000 - 52000)
+    expect(onDay(fc, '2026-12-27')).toMatchObject({ trough: 70860.75, value: 490860.75 })
+    expect(fc.low).toEqual({ date: '2026-12-27', value: 70860.75, i: 9, beforeInflow: true })
+    expect(fc.lowBand.date).toBe('2026-12-27')
+    expect(fc.lowBand.value).toBeCloseTo(70860.75 - 3000 * Math.sqrt(10), 6)
+    expect(fc.firstNegative).toBeNull()
+
+    expect(fc.allowance).toMatchObject({ perDay: 16086, days: 10, until: '2026-12-27', untilKind: 'income', committed: 52000, short: false, tight: false })
+    expect(fc.allowance.untilEvent).toBe(fc.events[1])
+    expect(fc.notCounted).toEqual({
+      receivables: [],
+      overdueDebts: [],
+      undatedDebts: 0,
+      lapsedBills: [],
+      lapsedIncome: [],
+      lateIncome: [],
+      pinArrived: null,
+      pinExpired: false,
+    })
+    expect(fc.quality).toEqual({ unreviewed: { count: 0, debitTotal: 0, share: 0 }, refundsNetted: 0, flags: [] })
+    expect(fc.history).toEqual([])
+  })
+
+  it('startBalance ignores savings wallets, investments and inactive wallets', () => {
+    const fc = forecast()
+    expect(fc.startBalance).toBe(212860.75)
+    expect(fc.coverage.startBalance).toBe(212860.75)
+    expect(fc.coverage.excluded.map((w) => [w.name, w.reason])).toEqual([
+      ['PiggyVest', 'savings'],
+      ['Risevest', 'investment'],
+      ['Old Zenith', 'inactive'],
+    ])
+  })
+
+  it('no covered wallet is insufficient: no_wallets', () => {
+    const none = forecast({ wallets: [] })
+    expect(none).toEqual({ status: 'insufficient', reason: 'no_wallets', coverage: coverage([], NOW) })
+    const savingsOnly = forecast({ wallets: WALLETS.filter((w) => w.type === 'savings' || w.is_active === false) })
+    expect(savingsOnly).toMatchObject({ status: 'insufficient', reason: 'no_wallets' })
+    expect(savingsOnly.coverage.covered).toEqual([])
+    expect(forecast({ wallets: undefined }).reason).toBe('no_wallets')
+  })
+
+  it('under two weeks of rows is insufficient: history, with daysOfHistory', () => {
+    const fc = forecast({ transactions: dailySpend({ from: 10 }) })
+    expect(Object.keys(fc)).toEqual(['status', 'reason', 'daysOfHistory', 'coverage', 'startBalance', 'history'])
+    expect(fc).toMatchObject({ status: 'insufficient', reason: 'history', daysOfHistory: 10, startBalance: START, history: [] })
+    expect(fc.coverage.covered).toHaveLength(3)
+
+    expect(forecast({ transactions: dailySpend({ from: 13 }) })).toMatchObject({ status: 'insufficient', daysOfHistory: 13 })
+    expect(forecast({ transactions: dailySpend({ from: 14 }) }).status).toBe('ok')
+    expect(forecast({ transactions: [] })).toMatchObject({ status: 'insufficient', reason: 'history', daysOfHistory: 0 })
+    // Rows on a savings wallet are not history of these wallets.
+    expect(forecast({ transactions: dailySpend({ o: () => ({ wallet_id: 'piggy' }) }) })).toMatchObject({ reason: 'history', daysOfHistory: 0 })
+    // A row dated today only: nothing is fully booked yet.
+    expect(forecast({ transactions: [tx('t', today, 500)] })).toMatchObject({ reason: 'history', daysOfHistory: 0 })
+  })
+
+  it('insufficient history still carries the recorded balances for the small chart', () => {
+    const snapshots = [snap('2026-12-16', { gt: 180000, opay: 20000, cash: 5000, piggy: 310000 }), snap('2026-12-17', { gt: 190000, opay: 20000, cash: 5000, piggy: 310000 })]
+    const fc = forecast({ transactions: dailySpend({ from: 5 }), snapshots })
+    expect(fc.status).toBe('insufficient')
+    expect(fc.history).toEqual([
+      { date: '2026-12-16', value: 205000 },
+      { date: '2026-12-17', value: 215000 },
+    ])
+  })
+
+  it('incomeSource is detected, pinned or none', () => {
+    expect(forecast().incomeSource).toBe('detected')
+
+    const pinned = forecast({ expectedIncome: { date: '2026-12-25', amount: 400000, repeat: 'monthly' } })
+    expect(pinned.incomeSource).toBe('pinned')
+    expect(pinned.arrival).toEqual({ date: '2026-12-25', amount: 400000, label: 'Expected income', source: 'pinned', kind: 'income', lateDays: 0, bankDate: '2026-12-25' })
+    expect(pinned.events.filter((e) => e.direction === 'in').map(brief)).toEqual([['2026-12-25', 'in', 'income', 'Expected income', 400000]])
+    expect(pinned.horizon).toEqual({ days: 14, end: '2027-01-01', mode: 'arrival' })
+    expect(pinned.quality.flags).toEqual(['income_pinned'])
+    expect(pinned.allowance.untilEvent.source).toBe('pinned')
+
+    const none = forecast({ transactions: [...dailySpend(), ...RENT] })
+    expect(none.incomeSource).toBe('none')
+    expect(none.arrival).toBeNull()
+    expect(none.horizon).toEqual({ days: 13, end: '2026-12-31', mode: 'monthEnd' })
+    expect(none.quality.flags).toEqual(['income_none'])
+    expect(none.allowance).toMatchObject({ untilKind: 'end', until: '2026-12-31', untilEvent: null })
+
+    const pinOnly = forecast({ transactions: [...dailySpend(), ...RENT], expectedIncome: { date: '2026-12-30', amount: 150000, repeat: 'none' } })
+    expect(pinOnly.incomeSource).toBe('pinned')
+    expect(pinOnly.horizon).toEqual({ days: 19, end: '2027-01-06', mode: 'arrival' })
+  })
+
+  it('a small credit before the salary does not shorten the horizon in front of it', () => {
+    const fc = forecast({ expectedIncome: { date: '2026-12-20', amount: 20000, repeat: 'none' } })
+    expect(fc.arrival).toMatchObject({ date: '2026-12-27', amount: 420000, source: 'detected' })
+    expect(fc.horizon).toEqual({ days: 16, end: '2027-01-03', mode: 'arrival' })
+    expect(fc.incomeSource).toBe('detected')
+    expect(fc.quality.flags).toEqual(['income_pinned'])
+    // The small credit is a checkpoint only: the salary date still binds.
+    expect(fc.allowance).toMatchObject({ until: '2026-12-27', perDay: Math.floor((START + 20000 - 52000) / 10) })
+  })
+
+  it('a salary that is late is not counted on, and the next one sets the horizon', () => {
+    const late = [salary('s1', '2026-09-14', 'September'), salary('s2', '2026-10-14', 'October'), salary('s3', '2026-11-14', 'November')]
+    const fc = forecast({ transactions: [...dailySpend(), ...RENT, ...late] })
+    expect(fc.notCounted.lateIncome).toEqual([{ label: 'Halden Ltd', originalDate: '2026-12-14', amount: 420000 }])
+    expect(fc.quality.flags).toEqual(['income_late'])
+    expect(fc.arrival).toMatchObject({ date: '2027-01-14', bankDate: '2027-01-14' })
+    expect(fc.incomeSource).toBe('detected')
+    expect(fc.horizon).toEqual({ days: 34, end: '2027-01-21', mode: 'arrival' })
+    // Drawn from tomorrow, but the allowance waits for the one that is still on time.
+    expect(onDay(fc, '2026-12-19').inflow).toBe(420000)
+    expect(fc.allowance.until).toBe('2027-01-14')
+  })
+
+  it('unreviewed rows are counted in bills and baseline and reported in quality.unreviewed', () => {
+    const rows = [
+      ...dailySpend({ o: (back) => (back <= 5 ? { reviewed: false, confidence: 'LOW', category: 'Uncategorized' } : {}) }),
+      rent('r1', '2026-09-25'),
+      rent('r2', '2026-10-25'),
+      rent('r3', '2026-11-24', { reviewed: false, confidence: 'LOW', category: 'Uncategorized' }),
+      SALARY[0],
+      SALARY[1],
+      { ...SALARY[2], reviewed: false },
+    ]
+    const fc = forecast({ transactions: rows })
+    expect(fc.status).toBe('ok')
+    expect(fc.bills.map((c) => [c.label, c.occurrences])).toEqual([['Landlord', 3]])
+    expect(fc.incomes.map((c) => c.occurrences)).toEqual([3])
+    expect(fc.baseline).toMatchObject({ typical: 9000, sd: 3000, total: 504000 })
+    // Five days of spending, the rent and the salary: seven rows, 42,000 + 52,000 of them going out.
+    expect(fc.quality.unreviewed.count).toBe(7)
+    expect(fc.quality.unreviewed.debitTotal).toBe(94000)
+    // The share is of the spending the usual day is built from, so the rent (a dated bill) is not in it.
+    expect(fc.quality.unreviewed.share).toBeCloseTo(42000 / 504000, 10)
+    expect(fc.quality.flags).toEqual([])
+  })
+
+  it('unreviewed rows before the baseline window are not reported', () => {
+    const rows = [...dailySpend({ from: 80, o: (back) => (back > 56 ? { reviewed: false } : {}) }), ...RENT, ...SALARY]
+    const fc = forecast({ transactions: rows })
+    expect(fc.baseline.from).toBe('2026-10-23')
+    expect(fc.quality.unreviewed).toEqual({ count: 0, debitTotal: 0, share: 0 })
+  })
+
+  it('a share above 0.25 sets unreviewed_heavy', () => {
+    const heavy = forecast({ transactions: [...dailySpend({ o: (back) => (back <= 16 ? { reviewed: false } : {}) }), ...RENT, ...SALARY] })
+    expect(heavy.quality.unreviewed).toEqual({ count: 16, debitTotal: 144000, share: 144000 / 504000 })
+    expect(heavy.quality.flags).toEqual(['unreviewed_heavy'])
+
+    const quarter = forecast({ transactions: [...dailySpend({ o: (back) => (back <= 14 ? { reviewed: false } : {}) }), ...RENT, ...SALARY] })
+    expect(quarter.quality.unreviewed.share).toBe(0.25)
+    expect(quarter.quality.flags).toEqual([])
+  })
+
+  it('a row dated today that is unreviewed is counted, but is not part of the share', () => {
+    const fc = forecast({ transactions: [...LEDGER, tx('t1', today, 4000, { reviewed: false })] })
+    expect(fc.quality.unreviewed).toEqual({ count: 1, debitTotal: 4000, share: 0 })
+  })
+
+  it('debt-linked rows are out of the live baseline and in the replay baseline', () => {
+    const paid = [
+      tx('p1', '2026-11-20', 20000, { recipient: 'Uncle Bayo', category: 'Loan Repayment', debt_id: 'loan1' }),
+      tx('p2', '2026-12-10', 20000, { recipient: 'Uncle Bayo', category: 'Loan Repayment', debt_id: 'loan1' }),
+    ]
+    const rows = [...LEDGER, ...paid]
+    const live = forecast({ transactions: rows, debts: [LOAN], linkedRows: paid })
+    expect(live.baseline.total).toBe(504000)
+    expect(live.baseline.typical).toBe(9000)
+
+    const replay = buildForecast({ mode: 'replay', today, transactions: rows, startBalance: 200000, liquidIds: LIQUID, cashIds: CASH })
+    // The replay window ends on the origin day itself: 55 days of spending, the two repayments, and today with nothing.
+    expect(replay.baseline).toMatchObject({ from: '2026-10-24', to: today, days: 56, total: 55 * 9000 - 3000 + 40000 })
+  })
+
+  it('a repayment filed under its category is left out only while such a debt is open', () => {
+    const repay = tx('p1', '2026-12-10', 20000, { recipient: 'Uncle Bayo', category: 'Loan Repayment' })
+    const ajo = tx('a1', '2026-12-08', 30000, { recipient: 'Mama Tolu', category: 'Ajo / Esusu' })
+    const rows = [...LEDGER, repay, ajo]
+    const total = (over) => forecast({ transactions: rows, ...over }).baseline.total
+    expect(total({})).toBe(554000)
+    expect(total({ debts: [LOAN] })).toBe(534000)
+    expect(total({ debts: [AJO] })).toBe(524000)
+    expect(total({ debts: [LOAN, AJO] })).toBe(504000)
+    expect(total({ debts: [{ ...LOAN, settled: true }, { ...LOAN, id: 'lent', direction: 'owed_to_me' }] })).toBe(554000)
+  })
+
+  it('rows that settled an expected payment and members of a bill cluster are not usual spending', () => {
+    // Rent due on the 22nd, paid early from OPay: outside the cluster, but it settles the occurrence.
+    const rents = [rent('r1', '2026-09-23'), rent('r2', '2026-10-23'), rent('r3', '2026-11-22')]
+    const paid = rent('r4', '2026-12-17', { wallet_id: 'opay' })
+    const unpaid = forecast({ transactions: [...dailySpend(), ...rents, ...SALARY] })
+    expect(unpaid.events.map(brief)).toEqual([
+      ['2026-12-22', 'out', 'bill', 'Landlord', 52000],
+      ['2026-12-27', 'in', 'income', 'Halden Ltd', 420000],
+    ])
+    const fc = forecast({ transactions: [...dailySpend(), ...rents, ...SALARY, paid] })
+    expect(fc.events.map(brief)).toEqual([['2026-12-27', 'in', 'income', 'Halden Ltd', 420000]])
+    expect(fc.baseline.total).toBe(504000)
+  })
+
+  it('rows dated today reduce dayZeroSpend and never push it below zero', () => {
+    const some = forecast({ transactions: [...LEDGER, tx('t1', today, 4000)] })
+    expect(some).toMatchObject({ dayZeroSpend: 5000, gone: 0, openDays: 1 })
+    expect(some.days[0].value).toBe(START - 5000)
+    expect(some.baseline.total).toBe(504000)
+
+    const more = forecast({ transactions: [...LEDGER, tx('t1', today, 4000), tx('t2', today, 11000)] })
+    expect(more.dayZeroSpend).toBe(0)
+    expect(more.days[0].value).toBe(START)
+
+    // A bill paid today is not usual spending, so it does not use up the day.
+    const billToday = forecast({ transactions: [...dailySpend(), rent('r1', '2026-09-18'), rent('r2', '2026-10-18'), rent('r3', '2026-11-18'), rent('r4', today), ...SALARY] })
+    expect(billToday.dayZeroSpend).toBe(9000)
+  })
+
+  it('settledThrough two days back sets openDays 2 and audit_behind', () => {
+    // The bank alerts were not read this morning: yesterday has no rows yet.
+    const rows = [...dailySpend({ from: 61, upTo: 2 }), ...RENT, ...SALARY]
+    const fc = forecast({ transactions: rows, settledThrough: '2026-12-16' })
+    expect(fc).toMatchObject({ openDays: 2, gone: 9000, dayZeroSpend: 18000 })
+    expect(fc.baseline).toMatchObject({ from: '2026-10-22', to: '2026-12-16', typical: 9000, sd: 3000 })
+    expect(fc.quality.flags).toEqual(['audit_behind'])
+    expect(fc.days[0].value).toBe(START - 18000)
+    expect(fc.days[0].high - fc.days[0].value).toBeCloseTo(3000 * Math.sqrt(2), 6)
+    // The allowance starts from the balance less what yesterday is taken to have cost.
+    expect(fc.allowance.perDay).toBe(Math.floor((START - 9000 - 52000) / 10))
+
+    // What is already recorded for yesterday comes off the estimate.
+    const partly = forecast({ transactions: [...rows, tx('y1', '2026-12-17', 2500)], settledThrough: '2026-12-16' })
+    expect(partly).toMatchObject({ openDays: 2, gone: 6500, dayZeroSpend: 15500 })
+  })
+
+  it('settledThrough is kept between three days back and yesterday', () => {
+    expect(forecast({ settledThrough: '2026-12-01' }).openDays).toBe(3)
+    expect(forecast({ settledThrough: '2026-12-15' }).openDays).toBe(3)
+    expect(forecast({ settledThrough: today }).openDays).toBe(1)
+    expect(forecast({ settledThrough: 'x' }).openDays).toBe(1)
+    expect(forecast({ settledThrough: '2026-12-17' }).quality.flags).toEqual([])
+  })
+
+  it('a live forecast with no rows today equals a replay from yesterday with the same balance, day for day', () => {
+    const live = forecast()
+    const replay = buildForecast({
+      mode: 'replay',
+      today: '2026-12-17',
+      transactions: LEDGER,
+      startBalance: START,
+      liquidIds: LIQUID,
+      cashIds: CASH,
+      horizonDays: live.horizon.days + 1,
+    })
+    expect(replay).toMatchObject({ status: 'ok', mode: 'replay', coverage: null, gone: 0, dayZeroSpend: 0, openDays: 0, history: [] })
+    expect(replay.horizon).toEqual({ days: 17, end: '2027-01-03', mode: 'fixed' })
+    expect(replay.days[0]).toMatchObject({ date: '2026-12-17', value: START, low: START, high: START })
+    const day = (d) => [d.date, d.pre, d.trough, d.value, d.low, d.high, d.inflow, d.outflow]
+    expect(replay.days.slice(1).map(day)).toEqual(live.days.map(day))
+  })
+
+  it('a replay has no pin, debt or goal events, whatever it is handed', () => {
+    const replay = buildForecast({
+      mode: 'replay',
+      today,
+      transactions: LEDGER,
+      startBalance: 100000,
+      liquidIds: ['gt', 'opay', 'cash', 'old'],
+      cashIds: ['cash'],
+      horizonDays: 30,
+      debts: [LOAN, AJO],
+      expectedIncome: { date: '2026-12-22', amount: 150000, repeat: 'none' },
+      wallets: WALLETS,
+    })
+    expect(replay.status).toBe('ok')
+    expect(replay.startBalance).toBe(100000)
+    expect(replay.days).toHaveLength(31)
+    expect(replay.events.map(brief)).toEqual([
+      ['2026-12-24', 'out', 'bill', 'Landlord', 52000],
+      ['2026-12-27', 'in', 'income', 'Halden Ltd', 420000],
+    ])
+    expect(replay.quality.flags).toEqual([])
+  })
+
+  it('debts come in as dated events, less what linked rows have already paid', () => {
+    const live = forecast({ debts: [LOAN], linkedRows: [] })
+    expect(live.events.map(brief)).toEqual([
+      ['2026-12-23', 'out', 'debt', 'Uncle Bayo', 20000],
+      ['2026-12-24', 'out', 'bill', 'Landlord', 52000],
+      ['2026-12-27', 'in', 'income', 'Halden Ltd', 420000],
+    ])
+    expect(live.allowance.committed).toBe(72000)
+
+    const cleared = forecast({ debts: [LOAN], linkedRows: [{ id: 'old1', debt_id: 'loan1', type: 'debit', amount: 80000 }] })
+    expect(cleared.events.map(brief)).toEqual(forecast().events.map(brief))
+
+    // With no linked rows handed over, the ledger's own debt links are used.
+    const inLedger = forecast({ debts: [LOAN], transactions: [...LEDGER, tx('p0', '2026-10-01', 80000, { recipient: 'Uncle Bayo', category: 'Loan Repayment', debt_id: 'loan1' })] })
+    expect(inLedger.events.some((e) => e.kind === 'debt')).toBe(false)
+  })
+
+  it('a fixed horizon is used as given', () => {
+    const fc = forecast({ horizonDays: 30 })
+    expect(fc.horizon).toEqual({ days: 30, end: '2027-01-17', mode: 'fixed' })
+    expect(fc.days).toHaveLength(31)
+    expect(fc.arrival.date).toBe('2026-12-27')
+  })
+
+  it('rows dated after today are not known yet', () => {
+    const future = [tx('f1', '2026-12-19', 250000), rent('f2', '2026-12-20')]
+    const fc = forecast({ transactions: [...LEDGER, ...future] })
+    const plain = forecast()
+    expect(fc.days.map((d) => d.value)).toEqual(plain.days.map((d) => d.value))
+    expect(fc.events).toEqual(plain.events)
+  })
+
+  it('history is the closing balance of the covered wallets over the days before today', () => {
+    const snapshots = []
+    for (let back = 20; back >= 1; back--) {
+      snapshots.push(snap(addDays(today, -back), { gt: 150000 + back * 1000, opay: 20000, cash: 5000, piggy: 310000, old: 1200 }))
+    }
+    const fc = forecast({ snapshots })
+    // A 16-day horizon shows 8 days of history; the inactive bank and the savings wallet are not covered.
+    expect(fc.history).toHaveLength(8)
+    expect(fc.history[0]).toEqual({ date: '2026-12-10', value: 183000 })
+    expect(fc.history[7]).toEqual({ date: '2026-12-17', value: 176000 })
+    expect(forecast({ snapshots, horizonDays: 45 }).history).toHaveLength(15)
+  })
+
+  it('flags a quiet wallet, a wallet kept by hand and a ledger read that was cut short', () => {
+    const quiet = WALLETS.map((w) => (w.id === 'opay' ? { ...w, balance_as_of: '2026-12-09T08:00:00Z' } : w))
+    expect(forecast({ wallets: quiet }).quality.flags).toEqual(['stale_wallet'])
+    const never = WALLETS.map((w) => (w.id === 'opay' ? { ...w, balance_as_of: null } : w))
+    expect(forecast({ wallets: never }).quality.flags).toEqual(['stale_wallet'])
+    const byHand = WALLETS.map((w) => (w.id === 'opay' ? { ...w, alert_sender: null } : w))
+    expect(forecast({ wallets: byHand }).quality.flags).toEqual(['by_hand_wallet'])
+    expect(forecast({ truncated: true }).quality.flags).toEqual(['history_truncated'])
+    expect(forecast({ wallets: quiet, truncated: true, settledThrough: '2026-12-16', transactions: [...dailySpend(), ...RENT] }).quality.flags).toEqual([
+      'history_truncated',
+      'income_none',
+      'stale_wallet',
+      'audit_behind',
+    ])
+  })
+
+  it('without a clock it reads wallet silence at noon of today', () => {
+    const quiet = WALLETS.map((w) => (w.id === 'opay' ? { ...w, balance_as_of: '2026-12-09T08:00:00Z' } : w))
+    const fc = buildForecast({ today, wallets: quiet, transactions: LEDGER })
+    expect(fc.coverage.covered.find((w) => w.id === 'opay')).toMatchObject({ note: 'quiet', daysSince: 9 })
+  })
+
+  it('refunded charges are netted before anything is measured', () => {
+    const charge = tx('c1', '2026-12-05', 18000, { recipient: 'Jumia', category: 'Shopping' })
+    const refund = tx('c2', '2026-12-07', 18000, { type: 'credit', recipient: 'Jumia', category: 'Cash Received', confidence: 'LOW' })
+    const fc = forecast({ transactions: [...LEDGER, charge, refund] })
+    expect(fc.quality.refundsNetted).toBe(18000)
+    expect(fc.baseline.total).toBe(504000)
+  })
+
+  it('a negative start balance still projects, with nothing to spend', () => {
+    const broke = WALLETS.map((w) => (LIQUID_TYPES.includes(w.type) ? { ...w, balance: w.id === 'gt' ? -4000 : 0 } : w))
+    const fc = forecast({ wallets: broke })
+    expect(fc.status).toBe('ok')
+    expect(fc.startBalance).toBe(-4000)
+    expect(fc.allowance).toMatchObject({ perDay: 0, short: true })
+    expect(fc.firstNegative).toMatchObject({ date: today })
+  })
+
+  it('junk input returns error or insufficient and never throws', () => {
+    expect(buildForecast()).toMatchObject({ status: 'error' })
+    expect(buildForecast(null)).toMatchObject({ status: 'error' })
+    expect(buildForecast({ today: 'tomorrow', wallets: WALLETS, transactions: LEDGER })).toMatchObject({ status: 'error' })
+    expect(typeof buildForecast({}).message).toBe('string')
+
+    expect(buildForecast({ today, wallets: 'x', transactions: 5 })).toMatchObject({ status: 'insufficient', reason: 'no_wallets' })
+    expect(forecast({ transactions: 5 })).toMatchObject({ status: 'insufficient', reason: 'history' })
+    expect(forecast({ transactions: [null, 5, 'row', {}, { amount: 'x' }, { type: 'debit', amount: 5 }] })).toMatchObject({ status: 'insufficient', reason: 'history', daysOfHistory: 0 })
+    expect(forecast({ debts: 'x', goals: 7, snapshots: {}, linkedRows: 'y', expectedIncome: 'soon', horizonDays: 'long' }).status).toBe('ok')
+    expect(forecast({ debts: [null, {}, 5], goals: [null, {}], snapshots: [null, {}, 5] }).status).toBe('ok')
+    // A replay that is not told which wallets it speaks for has no history to read.
+    expect(buildForecast({ mode: 'replay', today, transactions: LEDGER })).toMatchObject({ status: 'insufficient', reason: 'history', coverage: null })
+
+    const explosive = { get type() { throw new Error('boom') } }
+    expect(buildForecast({ today, wallets: [explosive], transactions: LEDGER })).toEqual({ status: 'error', message: 'boom' })
   })
 })

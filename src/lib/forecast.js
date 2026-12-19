@@ -17,11 +17,12 @@
  * the caller says what today is.
  */
 
-import { isYmd, dayNumber, addDays, diffDays, monthEnd, addMonthsClamped } from './dayMath.js'
+import { isYmd, dayNumber, addDays, diffDays, monthEnd, addMonthsClamped, eachDay, ymdAtOffset } from './dayMath.js'
 import { TRANSFER_CATEGORIES } from './summary.js'
 import { excludeRefunded } from './refunds.js'
-import { SLACK_DAYS, billKey, payeeKey, scheduleOccurrences } from './schedule.js'
-import { debtEvents, isRotating, outstanding, cycleStatus } from './debts.js'
+import { detectRecurring } from './recurring.js'
+import { SLACK_DAYS, billKey, payeeKey, detectIncome, scheduleOccurrences } from './schedule.js'
+import { debtEvents, paidTotals, isRotating, outstanding, cycleStatus } from './debts.js'
 import { goalCommitments } from './planning.js'
 import { walletAlertStatus } from './health.js'
 
@@ -961,5 +962,367 @@ export function dailyAllowance({ startBalance, today, events = [], horizonEnd, t
     shortBy: short ? -binding.avail : 0,
     tight: !short && perDay < typical,
     lastsUntil,
+  }
+}
+
+// ───────────────────────────────────────────────────────────────
+// History and snapshots
+// ───────────────────────────────────────────────────────────────
+
+/** The instant a snapshot with no `created_at` is taken to have been written: 10:00 UTC the day after its date. */
+const SNAPSHOT_WRITE_TIME = 'T10:00:00Z'
+const HISTORY_MIN_DAYS = 7
+const HISTORY_MAX_DAYS = 15
+
+/** One wallet's balance in a snapshot; null when the snapshot does not hold it. */
+function snapshotBalance(snapshot, id) {
+  const byWallet = snapshot?.by_wallet
+  if (!byWallet || typeof byWallet !== 'object' || !Object.hasOwn(byWallet, id)) return null
+  const raw = byWallet[id]
+  if (raw === null || raw === '') return null
+  const value = Number(raw)
+  return Number.isFinite(value) ? value : null
+}
+
+/**
+ * Whether a balance snapshot can be scored against (D13).
+ *
+ * The row dated D is written the next morning. One written on any other day
+ * (the old Actions script ran late) holds balances from some other moment,
+ * and one with an empty `by_wallet` holds none. A row with no `created_at`
+ * is taken at its word.
+ */
+export function snapshotUsable(snapshot) {
+  if (!snapshot || !isYmd(snapshot.snapshot_date)) return false
+  const byWallet = snapshot.by_wallet
+  if (!byWallet || typeof byWallet !== 'object' || Object.keys(byWallet).length === 0) return false
+  if (snapshot.created_at == null) return true
+  return ymdAtOffset(snapshot.created_at, LAGOS_OFFSET_MINUTES) === addDays(snapshot.snapshot_date, 1)
+}
+
+/**
+ * What the wallets `ids` held at the close of the snapshot's day (D13).
+ *
+ * The snapshot dated D is written about 10:00 UTC on D+1, so it already
+ * holds the early-morning rows of D+1: a salary that landed at 05:00 is in
+ * it. Those rows (dated after D, in the ledger before the snapshot was
+ * written) are taken back out. Rows that reach the ledger days after their
+ * date are not corrected for: balances follow what the bank alert states,
+ * and guessing which late row a balance already held would be a guess.
+ *
+ * @param {{snapshot_date: string, by_wallet: Record<string, number>, created_at?: string|null}} snapshot
+ * @param {object[]} rows - ledger rows with `created_at`
+ * @param {Iterable<string>} ids
+ * @returns {number|null} null when no id of `ids` is in `by_wallet`
+ */
+export function closeOfDay(snapshot, rows, ids) {
+  const day = snapshot?.snapshot_date
+  if (!isYmd(day)) return null
+  const present = new Set()
+  let total = 0
+  for (const id of ids || []) {
+    const balance = snapshotBalance(snapshot, id)
+    if (balance === null || present.has(id)) continue
+    present.add(id)
+    total += balance
+  }
+  if (present.size === 0) return null
+
+  const stamped = snapshot.created_at == null ? NaN : Date.parse(snapshot.created_at)
+  const written = Number.isFinite(stamped) ? stamped : Date.parse(`${addDays(day, 1)}${SNAPSHOT_WRITE_TIME}`)
+  for (const row of rows || []) {
+    if (!isValidRow(row) || !(row.transaction_date > day) || !present.has(row.wallet_id)) continue
+    // A row with no readable created_at cannot be shown to have been there.
+    if (!(Date.parse(row.created_at) < written)) continue
+    total -= row.type === 'credit' ? Number(row.amount) : -Number(row.amount)
+  }
+  return total
+}
+
+/**
+ * Closing balances per day, oldest first.
+ *
+ * Loose (the chart): one entry per snapshot in the window that holds at
+ * least one of the ids, summing those it holds. Strict (the backtest): one
+ * entry for every day of the window, null unless the snapshot is usable and
+ * holds every id, so a balance is never compared with a partial one.
+ *
+ * @param {object[]} snapshots
+ * @param {Iterable<string>} ids
+ * @param {{from?: string, to?: string, rows?: object[], strict?: boolean}} [options] - `rows` for the next-day correction of closeOfDay
+ * @returns {Array<{date: string, value: number|null}>}
+ */
+export function liquidHistory(snapshots, ids, { from, to, rows = [], strict = false } = {}) {
+  const wanted = [...new Set(ids || [])]
+  const byDate = new Map()
+  for (const snapshot of Array.isArray(snapshots) ? snapshots : []) {
+    const date = snapshot?.snapshot_date
+    if (!isYmd(date)) continue
+    if ((isYmd(from) && date < from) || (isYmd(to) && date > to)) continue
+    byDate.set(date, snapshot)
+  }
+  // Only rows dated after a snapshot's day can change its close.
+  const later = isYmd(from) ? (Array.isArray(rows) ? rows : []).filter((row) => row && row.transaction_date > from) : rows
+
+  if (strict) {
+    return eachDay(from, to).map((date) => {
+      const snapshot = byDate.get(date)
+      const complete = snapshot && wanted.length > 0 && snapshotUsable(snapshot) && wanted.every((id) => snapshotBalance(snapshot, id) !== null)
+      return { date, value: complete ? closeOfDay(snapshot, later, wanted) : null }
+    })
+  }
+  return [...byDate.keys()]
+    .sort()
+    .map((date) => ({ date, value: closeOfDay(byDate.get(date), later, wanted) }))
+    .filter((point) => point.value !== null)
+}
+
+/** How many days of recorded history sit beside a forecast: half the horizon, between 7 and 15. */
+export function historyWindowDays(horizonDays) {
+  const half = Math.round(Number(horizonDays) / 2)
+  return Number.isFinite(half) ? Math.min(HISTORY_MAX_DAYS, Math.max(HISTORY_MIN_DAYS, half)) : HISTORY_MIN_DAYS
+}
+
+// ───────────────────────────────────────────────────────────────
+// The forecast
+// ───────────────────────────────────────────────────────────────
+
+const list = (value) => (Array.isArray(value) ? value : [])
+
+/** The largest of these events; the earliest wins a tie because the list is in date order. */
+function largestEvent(events) {
+  return events.reduce((best, e) => (best === null || e.amount > best.amount ? e : best), null)
+}
+
+function forecastFrom(input) {
+  const { today } = input
+  if (!isYmd(today)) throw new Error('today must be a YYYY-MM-DD date')
+  const live = input.mode !== 'replay'
+  const mode = live ? 'live' : 'replay'
+
+  // 1. What is covered. Live reads the wallets; a replay is told, because
+  // the wallets table has no history.
+  let cov = null
+  let startBalance
+  let liquidIds
+  let cashIds
+  if (live) {
+    const wallets = list(input.wallets)
+    cov = coverage(wallets, input.now ?? new Date(`${today}T12:00:00Z`))
+    if (cov.covered.length === 0) return { status: 'insufficient', reason: 'no_wallets', coverage: cov }
+    startBalance = cov.startBalance
+    liquidIds = cov.liquidIds
+    cashIds = new Set(wallets.filter((w) => w && w.type === 'cash' && w.id != null).map((w) => w.id))
+  } else {
+    startBalance = Number(input.startBalance) || 0
+    liquidIds = new Set(input.liquidIds || [])
+    cashIds = new Set(input.cashIds || [])
+  }
+
+  // 2. Rows by what they did to the covered total.
+  const rows = list(input.transactions).filter((t) => t && typeof t === 'object' && isYmd(t.transaction_date) && t.transaction_date <= today)
+  const prep = prepareRows(rows, { liquidIds, cashIds })
+
+  // 10. The recorded closes of the days before today, for the chart (live only).
+  const history = (horizonDays) =>
+    live
+      ? liquidHistory(input.snapshots, cov.coveredIds, { from: addDays(today, -historyWindowDays(horizonDays)), to: addDays(today, -1), rows })
+      : []
+  const since = (days) => {
+    const from = addDays(today, -days)
+    return (t) => t.transaction_date >= from
+  }
+
+  // 3 and 4. What repeats: bills from the untouched detector, income from its sibling.
+  const bills = detectRecurring(prep.spend.filter(since(BILL_LOOKBACK_DAYS)), today).filter((c) => c.type === 'debit')
+  const incomes = detectIncome(prep.income.filter(since(INCOME_LOOKBACK_DAYS)), today)
+
+  // 5. Every dated event, less what the ledger shows already happened.
+  const debts = live ? list(input.debts).filter((d) => d && typeof d === 'object') : []
+  const pin = input.expectedIncome
+  const pinned = live && pin && typeof pin === 'object' && isYmd(pin.date) && Number(pin.amount) > 0
+  // Linked rows reach back before the ledger window; without them the ledger's own links are the best there is.
+  const linkedRows = Array.isArray(input.linkedRows) ? input.linkedRows : rows
+  const built = buildEvents({
+    today,
+    to: addDays(today, HORIZON_MAX_DAYS),
+    mode,
+    bills,
+    incomes,
+    pin: pinned ? pin : null,
+    debts,
+    paidByDebt: paidTotals(debts, linkedRows),
+    goals: list(input.goals),
+    transactions: rows,
+    prep,
+    liquidIds,
+  })
+
+  // 6. A usual day (D7), without anything that is forecast on its own date.
+  const excludeIds = new Set(built.settledRowIds)
+  const billKeys = new Set(bills.map((c) => c.key))
+  const openDebts = debts.filter((d) => !d.settled)
+  const owesLoan = openDebts.some((d) => !isRotating(d.kind) && d.direction !== 'owed_to_me')
+  const inRotation = openDebts.some((d) => isRotating(d.kind))
+  for (const t of prep.spend) {
+    if (t.id == null) continue
+    const debtPayment = live && (t.debt_id != null || (owesLoan && t.category === DEBT_CATEGORY.loan) || (inRotation && t.category === DEBT_CATEGORY.rotating))
+    if (debtPayment || billKeys.has(billKey(t))) excludeIds.add(t.id)
+  }
+
+  let firstDate = null
+  for (const t of rows) {
+    if (!isValidRow(t) || (t.wallet_id && !liquidIds.has(t.wallet_id))) continue
+    if (firstDate === null || t.transaction_date < firstDate) firstDate = t.transaction_date
+  }
+
+  // The last fully booked day: live, what the morning's audit covered; in a replay, the origin day itself.
+  let settled = today
+  if (live) {
+    const given = input.settledThrough
+    const earliest = addDays(today, -MAX_OPEN_DAYS)
+    settled = !isYmd(given) || given >= today ? addDays(today, -1) : given < earliest ? earliest : given
+  }
+  const baseline = spendBaseline({ spend: prep.spend, cashSurplus: prep.cashSurplus, to: settled, firstDate, excludeIds })
+  if (firstDate === null || baseline.insufficient) {
+    return {
+      status: 'insufficient',
+      reason: 'history',
+      daysOfHistory: firstDate === null ? 0 : baseline.days || 0,
+      coverage: cov,
+      startBalance,
+      history: history(FALLBACK_DAYS),
+    }
+  }
+  const typical = baseline.typical
+
+  // 7. Day zero (D9). The balances hold everything up to the last booked
+  // day; each day since is a spending day, less what is already recorded.
+  let gone = 0
+  let dayZeroSpend = 0
+  let openDays = 0
+  if (live) {
+    const openDates = eachDay(addDays(settled, 1), today)
+    const booked = new Map(openDates.map((date) => [date, 0]))
+    const book = (bookedRows, sign) => {
+      for (const t of bookedRows) {
+        if (booked.has(t.transaction_date) && !excludeIds.has(t.id)) booked.set(t.transaction_date, booked.get(t.transaction_date) + sign * Number(t.amount))
+      }
+    }
+    book(prep.spend, 1)
+    book(prep.cashSurplus, -1)
+    const stillToSpend = (date) => Math.max(0, typical - Math.max(0, booked.get(date)))
+    for (const date of openDates) {
+      if (date < today) gone += stillToSpend(date)
+    }
+    dayZeroSpend = gone + stillToSpend(today)
+    openDays = openDates.length
+  }
+
+  // 8. How far to look: past the main arrival, the largest money counted on
+  // in the next weeks, so a small credit two days out cannot cut the view
+  // short in front of the salary.
+  const lookahead = addDays(today, ARRIVAL_LOOKAHEAD_DAYS)
+  const countedOn = built.events.filter((e) => e.direction === 'in' && isYmd(e.bankDate) && e.date <= lookahead)
+  const mainArrival = largestEvent(countedOn)
+  const mainIncome = largestEvent(countedOn.filter((e) => e.kind === 'income'))
+  const incomeSource = mainIncome ? (mainIncome.source === 'pinned' ? 'pinned' : 'detected') : 'none'
+
+  const fixedDays = Math.min(HORIZON_MAX_DAYS, Math.floor(Number(input.horizonDays)))
+  const horizon =
+    fixedDays >= 1
+      ? { days: fixedDays, end: addDays(today, fixedDays), mode: 'fixed' }
+      : chooseHorizon({ today, arrivalDate: mainArrival ? mainArrival.date : null })
+  const events = built.events.filter((e) => e.date <= horizon.end)
+
+  // 9. The projection and what is read off it.
+  const days = projectBalance({ startBalance, today, horizonDays: horizon.days, events, typicalDaily: typical, sd: baseline.sd, dayZeroSpend, openDays })
+  const allowance = dailyAllowance({ startBalance: startBalance - gone, today, events, horizonEnd: horizon.end, typicalDaily: typical })
+
+  // 11. How much of this rests on rows nobody has looked at yet.
+  const recent = (t) => isUnreviewed(t) && t.transaction_date >= baseline.from
+  const unreviewedSpend = prep.spend.filter(recent)
+  // Of the spending the usual day is built from: dated bills and debt payments are not in that figure.
+  const inBaseline = sumAmounts(unreviewedSpend.filter((t) => t.transaction_date <= baseline.to && !excludeIds.has(t.id)))
+  const unreviewed = {
+    count: unreviewedSpend.length + prep.income.filter(recent).length,
+    debitTotal: sumAmounts(unreviewedSpend),
+    share: baseline.total > 0 ? Math.min(1, inBaseline / baseline.total) : 0,
+  }
+  const notes = new Set(cov ? cov.covered.map((w) => w.note) : [])
+  const flags = [
+    unreviewed.share > FORECAST_GATE.maxUnreviewedShare && 'unreviewed_heavy',
+    input.truncated === true && 'history_truncated',
+    incomeSource === 'none' && 'income_none',
+    pinned && 'income_pinned',
+    built.notCounted.lateIncome.length > 0 && 'income_late',
+    (notes.has('quiet') || notes.has('never')) && 'stale_wallet',
+    notes.has('by_hand') && 'by_hand_wallet',
+    openDays > 1 && 'audit_behind',
+  ].filter(Boolean)
+
+  return {
+    status: 'ok',
+    today,
+    mode,
+    horizon,
+    coverage: cov,
+    startBalance,
+    gone,
+    dayZeroSpend,
+    openDays,
+    baseline,
+    bills,
+    incomes,
+    events,
+    arrival: mainArrival
+      ? {
+          date: mainArrival.date,
+          amount: mainArrival.amount,
+          label: mainArrival.label,
+          source: mainArrival.source,
+          kind: mainArrival.kind,
+          lateDays: mainArrival.meta?.lateDays ?? 0,
+          bankDate: mainArrival.bankDate,
+        }
+      : null,
+    incomeSource,
+    days,
+    low: lowPoint(days),
+    lowBand: lowPoint(days, { band: true }),
+    firstNegative: firstBelowZero(days),
+    allowance,
+    notCounted: built.notCounted,
+    quality: { unreviewed, refundsNetted: prep.refundsNetted, flags },
+    history: history(horizon.days),
+  }
+}
+
+/**
+ * The whole forecast from what the page has loaded.
+ *
+ * Live (`mode: 'live'`, the default) reads the wallets for what is covered
+ * and what they hold now. A replay (`mode: 'replay'`) rebuilds the forecast
+ * as it would have stood at the close of `today`, from a balance and a set of
+ * wallet ids it is handed, with no debts, goals or pin: those tables keep no
+ * history. The backtest is made of replays.
+ *
+ * Never throws.
+ *
+ * @param {{today: string, now?: Date, mode?: 'live'|'replay', wallets?: object[], transactions: object[],
+ *   debts?: object[], linkedRows?: object[], goals?: object[], expectedIncome?: object|null, snapshots?: object[],
+ *   settledThrough?: string, startBalance?: number, liquidIds?: Set<string>, cashIds?: Set<string>,
+ *   horizonDays?: number, truncated?: boolean}} input
+ * @returns {{status: 'ok', today, mode, horizon, coverage, startBalance, gone, dayZeroSpend, openDays, baseline, bills, incomes,
+ *     events, arrival, incomeSource: 'pinned'|'detected'|'none', days, low, lowBand, firstNegative, allowance, notCounted, quality, history}
+ *   | {status: 'insufficient', reason: 'no_wallets', coverage}
+ *   | {status: 'insufficient', reason: 'history', daysOfHistory: number, coverage, startBalance: number, history}
+ *   | {status: 'error', message: string}}
+ */
+export function buildForecast(input) {
+  try {
+    return forecastFrom(input ?? {})
+  } catch (error) {
+    return { status: 'error', message: error instanceof Error && error.message ? error.message : String(error) }
   }
 }
