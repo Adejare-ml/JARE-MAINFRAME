@@ -278,6 +278,15 @@ async function timed(fetchFn, timeoutMs, url, init = {}) {
 /**
  * One Gemini call, at most 8 oEmbed checks. Answers {ok: true, items, checks}
  * or {ok: false, reason, checks}; never throws.
+ *
+ * @param {object} args
+ * @param {string} args.query
+ * @param {string} args.apiKey
+ * @param {string} [args.model]
+ * @param {(url: string, init?: object) => Promise<any>} args.fetch
+ * @param {number} [args.timeoutMs]
+ * @param {number} [args.oembedTimeoutMs]
+ * @param {typeof GEMINI_RULES} [args.rules]
  */
 export async function findGeminiVideos({ query, apiKey, model = GEMINI_DEFAULT_MODEL, fetch: fetchFn, timeoutMs = GEMINI_TIMEOUTS.gemini, oembedTimeoutMs = GEMINI_TIMEOUTS.oembed, rules = GEMINI_RULES }) {
   let data

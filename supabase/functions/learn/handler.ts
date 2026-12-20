@@ -2,8 +2,9 @@
 //
 // index.ts wires the real Supabase clients and the real fetch; handler_test.ts
 // passes fakes, so every branch (not signed in, not the owner, a bad topic,
-// a cached answer, Claude failing over to NVIDIA, both failing, with and
-// without a YouTube key, before migration 059) runs without a network.
+// a cached answer, Claude failing over to NVIDIA, both failing, with a
+// YouTube key, with a Gemini key, with neither, before migrations 059 and
+// 060) runs without a network.
 //
 // The shape follows diet-parse: CORS to one origin, a GET health probe, the
 // caller's JWT for reads and writes (RLS), the service role only to check
@@ -15,20 +16,29 @@
 //   topic.js        the topic check and its cache key
 //   explain.js      Claude Haiku, then NVIDIA; one retry on an invalid answer
 //   videos.js       YouTube picks by rule, or honest searches without a key
-//   cache.js        30 days per topic in learning_topics (059)
+//   gemini.js       without a YouTube key: Gemini search, every link checked
+//                   on YouTube's oEmbed endpoint before it is shown
+//   cache.js        30 days per topic in learning_topics (059, 060)
 //
-// A model never supplies a video or a link: explanation.js refuses an
-// answer containing one, and videos come only from the YouTube Data API.
+// Videos, in order: YOUTUBE_API_KEY (the YouTube Data API), else
+// GEMINI_API_KEY (Gemini with Google Search; a link is kept only when
+// YouTube confirms it, and the title and channel are YouTube's), else plain
+// searches. The explanation never carries a link: explanation.js refuses one.
 import { checkTopic } from '../../../src/lib/learn/topic.js'
 import { explainTopic } from '../../../src/lib/learn/explain.js'
 import { learnProviders } from '../../../src/lib/learn/providers.js'
 import { findVideos, videoPanel } from '../../../src/lib/learn/videos.js'
-import { isFresh, resultFromRow, rowFromResult, LEARN_COLUMNS } from '../../../src/lib/learn/cache.js'
+import { findGeminiVideos, geminiModel, geminiPanel } from '../../../src/lib/learn/gemini.js'
+import { isFresh, resultFromRow, rowBefore060, rowFromResult, LEARN_COLUMNS } from '../../../src/lib/learn/cache.js'
 
 export const SERVICE = 'learn'
 
-/** The whole request stays well inside the platform's limit. */
-export const BUDGET_MS = { explain: 45_000, youtubeCall: 8_000 }
+/**
+ * The whole request stays well inside the platform's limit (150 s): at
+ * worst 45 s of explanation, then one Gemini call of 30 s and one round of
+ * oEmbed checks, run together, of 5 s.
+ */
+export const BUDGET_MS = { explain: 45_000, youtubeCall: 8_000, gemini: 30_000, oembedCall: 5_000 }
 
 // deno-lint-ignore no-explicit-any
 type Client = any
@@ -72,7 +82,12 @@ export function makeHandler(deps: Deps) {
       return json({
         ok: true,
         service: SERVICE,
-        providers: { nvidia: Boolean(present(deps.env('NVIDIA_API_KEY'))), anthropic: Boolean(present(deps.env('ANTHROPIC_API_KEY'))), youtube: Boolean(present(deps.env('YOUTUBE_API_KEY'))) },
+        providers: {
+          anthropic: Boolean(present(deps.env('ANTHROPIC_API_KEY'))),
+          nvidia: Boolean(present(deps.env('NVIDIA_API_KEY'))),
+          youtube: Boolean(present(deps.env('YOUTUBE_API_KEY'))),
+          gemini: Boolean(present(deps.env('GEMINI_API_KEY'))),
+        },
       })
     }
     if (req.method !== 'POST') return json({ ok: false, reason: 'POST only' }, 405)
@@ -121,19 +136,41 @@ export function makeHandler(deps: Deps) {
     const explanation = explained.explanation as { search_query?: string } & Record<string, unknown>
     const query = explanation.search_query || topic
     const ytKey = present(deps.env('YOUTUBE_API_KEY'))
-    const found = ytKey ? await findVideos({ query, apiKey: ytKey, fetchJson }) : null
-    if (found && !found.ok) console.warn(`${SERVICE}: YouTube:`, found.reason)
-    const videos = videoPanel({ query, found })
+    const geminiKey = present(deps.env('GEMINI_API_KEY'))
+    let found = null
+    let gemini = null
+    let videos
+    if (ytKey) {
+      found = await findVideos({ query, apiKey: ytKey, fetchJson })
+      if (!found.ok) console.warn(`${SERVICE}: YouTube:`, found.reason)
+      videos = videoPanel({ query, found })
+    } else if (geminiKey) {
+      gemini = await findGeminiVideos({
+        query,
+        apiKey: geminiKey,
+        model: geminiModel(deps.env),
+        fetch: deps.fetch,
+        timeoutMs: BUDGET_MS.gemini,
+        oembedTimeoutMs: BUDGET_MS.oembedCall,
+      })
+      if (!gemini.ok) console.warn(`${SERVICE}: Gemini:`, gemini.reason)
+      videos = geminiPanel({ query, found: gemini })
+    } else {
+      videos = videoPanel({ query, found: null })
+    }
 
     const result = { topic, key, explanation, videos, provider: explained.provider, model: explained.model }
     let saved = false
     let createdAt = now().toISOString()
     if (canSave) {
-      const { data: savedRow, error } = await user
-        .from('learning_topics')
-        .upsert({ ...rowFromResult(result, userData.user.id), created_at: createdAt }, { onConflict: 'user_id,topic_key' })
-        .select('created_at')
-        .maybeSingle()
+      const save = (row: Record<string, unknown>) =>
+        user.from('learning_topics').upsert(row, { onConflict: 'user_id,topic_key' }).select('created_at').maybeSingle()
+      const row = { ...rowFromResult(result, userData.user.id), created_at: createdAt }
+      let { data: savedRow, error } = await save(row)
+      // A database behind 060 refuses video_source 'gemini': store it as
+      // 'search', with the same panel, rather than not at all.
+      const retry = rowBefore060(row, error)
+      if (retry) ({ data: savedRow, error } = await save(retry))
       if (error) console.warn(`${SERVICE}: not saved:`, error.message)
       else {
         saved = true
@@ -149,6 +186,7 @@ export function makeHandler(deps: Deps) {
       saved,
       attempts: explained.attempts,
       youtubeUnits: found?.units ?? 0,
+      geminiChecks: gemini?.checks ?? 0,
       elapsedMs: Date.now() - started,
     })
   }
