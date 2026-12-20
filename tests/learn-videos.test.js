@@ -11,6 +11,9 @@ import {
   whyLine,
   findVideos,
   videoPanel,
+  partsLine,
+  panelMeta,
+  recentLine,
 } from '../src/lib/learn/videos.js'
 
 const NOW = new Date('2026-12-20T10:00:00Z')
@@ -239,5 +242,28 @@ describe('videoPanel', () => {
     const p = videoPanel({ query: 'q', found: { ok: false, reason: 'YouTube 403: quotaExceeded' } })
     expect(p.source).toBe('search')
     expect(p.note).toMatch(/quotaExceeded/)
+  })
+})
+
+describe('the words on the Watch panel', () => {
+  it('describes the parts, and marks Gemini figures as estimates', () => {
+    expect(partsLine({ kind: 'playlist', parts: 6, typical: '14 min' })).toBe('6 parts, about 14 min each')
+    expect(partsLine({ kind: 'playlist', parts: null, typical: null })).toBe('Playlist')
+    expect(partsLine({ kind: 'series', parts: 3, typical: '22 min' })).toBe('Part 1 of 3, 22 min')
+    expect(partsLine({ kind: 'series', parts: null, typical: null })).toBe('Part of a series')
+    expect(partsLine({ kind: 'video', parts: null, typical: '9 min' })).toBe('One video, 9 min')
+    expect(partsLine({ kind: 'playlist', parts: 6, typical: '14 min', estimated: true })).toBe("6 parts, about 14 min each (Gemini's estimate)")
+    expect(partsLine({ kind: 'playlist', parts: null, typical: null, estimated: true })).toBe('Playlist')
+  })
+
+  it('names where the picks came from', () => {
+    const items = [{}, {}, {}]
+    expect(panelMeta({ source: 'youtube', items })).toBe('3 from YouTube')
+    expect(panelMeta({ source: 'gemini', items })).toBe('3 found with Gemini')
+    expect(panelMeta({ source: 'search', items: [] })).toBe('Searches only')
+    expect(panelMeta(null)).toBe('Searches only')
+    expect(recentLine({ source: 'youtube', items })).toBe('3 series picked')
+    expect(recentLine({ source: 'gemini', items })).toBe('3 series found with Gemini')
+    expect(recentLine({ source: 'search' })).toBe('Searches only')
   })
 })

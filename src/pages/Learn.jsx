@@ -13,6 +13,7 @@ import Explanation from '../components/learn/Explanation'
 import Videos from '../components/learn/Videos'
 import { askLearn, loadRecent } from '../components/learn/api'
 import { checkTopic, TOPIC_LIMITS } from '../lib/learn/topic'
+import { recentLine } from '../lib/learn/videos'
 import { hasColumn } from '../lib/schema'
 
 const DAY = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'Africa/Lagos' })
@@ -209,7 +210,7 @@ export default function Learn() {
                   key={id}
                   onClick={() => open(r)}
                   title={r.topic}
-                  subtitle={r.videos?.source === 'youtube' ? `${r.videos.items?.length || 0} series picked` : 'Searches only'}
+                  subtitle={recentLine(r.videos)}
                   meta={r.createdAt ? DAY.format(new Date(r.createdAt)) : undefined}
                   trailing={<Icon name="chevR" size={20} className="text-muted" />}
                 />

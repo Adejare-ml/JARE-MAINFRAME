@@ -293,3 +293,28 @@ export function videoPanel({ query, found, rules = VIDEO_RULES }) {
     note: n ? `Only ${n} series passed the checks. The searches below find more.` : 'Nothing passed the checks (series, under an hour a part, well reviewed). The searches below find more.',
   }
 }
+
+/** One row's length line. Gemini's figures are its own notes, so they say so. */
+export function partsLine(v) {
+  let text
+  if (v.kind === 'playlist') text = v.parts ? `${v.parts} parts${v.typical ? `, about ${v.typical} each` : ''}` : 'Playlist'
+  else if (v.kind === 'series') text = `${v.parts ? `Part 1 of ${v.parts}` : 'Part of a series'}${v.typical ? `, ${v.typical}` : ''}`
+  else text = `One video${v.typical ? `, ${v.typical}` : ''}`
+  return v.estimated && (v.parts || v.typical) ? `${text} (Gemini's estimate)` : text
+}
+
+/** The Watch panel's meta: where the picks came from. */
+export function panelMeta(videos) {
+  const n = videos?.items?.length || 0
+  if (videos?.source === 'youtube') return `${n} from YouTube`
+  if (videos?.source === 'gemini') return `${n} found with Gemini`
+  return 'Searches only'
+}
+
+/** A Recent row's subtitle. */
+export function recentLine(videos) {
+  const n = videos?.items?.length || 0
+  if (videos?.source === 'youtube') return `${n} series picked`
+  if (videos?.source === 'gemini') return `${n} series found with Gemini`
+  return 'Searches only'
+}
