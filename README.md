@@ -29,16 +29,28 @@ npm test        # unit tests
 npm run build   # production build into dist/
 ```
 
-Database schema changes live in `supabase/migrations/`. On a live project
-apply only the new files, in order, through the Supabase SQL Editor or the
-MCP (`apply_migration`). On a **fresh** project the order is not 001 upwards:
-run `013_schema_baseline.sql` first, then 001–012, sign in to the app once
-(014 needs an account to claim rows for), then 014 onwards (`npm run test:db`
-does exactly this against a scratch Postgres, so the order is tested). The early files
-say "safe to re-run"; that stopped being true at 017, which made `user_id`
-required: re-running 002 recreates a second `log_manual_transaction` next to
-029's (QuickLog then fails with PGRST203), and re-running 009 narrows the
-goal-metric check back. Do not re-run a file older than the newest one.
+Database schema changes live in `supabase/migrations/`. Once the owner has
+opted in (below, "Migrations and the deploy gap"), merging a migration to
+`main` applies it: `.github/workflows/migrate.yml` runs the database tests,
+takes a backup, then `scripts/migrate.mjs --apply`, which runs each pending
+file in its own transaction and records it in the database's ledger
+(`jare_migrations`, migration 056). Until then, and as the fallback, apply
+only the new files, in order, through the Supabase SQL Editor.
+
+Never re-run an old file. The early files say "safe to re-run"; that
+stopped being true at 017, which made `user_id` required: re-running 002
+recreates a second `log_manual_transaction` next to 029's (QuickLog then
+fails with PGRST203), and re-running 009 narrows the goal-metric check back.
+The migrator refuses to run anything at or below the baseline for that
+reason.
+
+On a **fresh** project the order is not 001 upwards: 013
+(`013_schema_baseline.sql`) first, then 001–012, then sign in to the app
+once (014 needs an account to claim rows for), then 014 onwards.
+`node scripts/migrate.mjs --apply --fresh` follows that order and stops at
+014 until the account exists; sign in, then `--apply` again. `npm run
+test:db` does exactly this against a scratch Postgres, so the order is
+tested.
 
 ### Install it on your phone
 
@@ -355,28 +367,99 @@ month it shows last month's for the first week.
 
 ### Migrations and the deploy gap
 
-Cloudflare deploys the frontend the moment a commit lands on `main`. Migrations
-in `supabase/migrations/` are run by hand afterwards, so there is always a window
-where the app expects a column the database does not have yet.
+Cloudflare deploys the frontend the moment a commit lands on `main`. A
+migration used to be pasted into the SQL editor by hand afterwards, so
+there was always a window where the app expected something the database
+did not have yet, and nothing recorded which files the live database had:
+046 and 047 change only functions, and went unapplied for weeks with no
+sign in the app.
 
-The app handles this rather than dying: `src/lib/schema.js` probes for
-migration-added columns at startup, drops the missing ones from its queries, and
-shows a banner naming the file to run. **If you see that banner, run the file it
-names in the Supabase SQL editor.** It went in after a version of this gap took
-every transaction page down for days.
+Three pieces close that:
 
-To check what is missing without opening the app:
+- **The ledger.** `056_migration_ledger.sql` adds `jare_migrations`, one row
+  per repository file the database has, with the sha256 of the file's text.
+  The browser cannot read the table; it calls `jare_schema_version()`, which
+  answers the list of filenames.
+- **The app.** `src/lib/schema.js` compares that list with the files the
+  build was made from (`src/lib/migrationFiles.js`, regenerated with
+  `npm run migrations:list`; CI fails when it is stale) and the banner,
+  Settings → System and the status rail say **"Database behind:
+  057_net_position"**, whatever the file changes. It still probes the
+  migration-added columns, drops missing ones from its queries rather than
+  dying, and before 056 (or before the baseline below) that column check is
+  the whole answer. Adding a migration-gated column to a shared select list
+  still means adding it to `GATED_COLUMNS` in the same change.
+- **The workflow.** `migrate.yml` runs on a push to `main` that touches
+  `supabase/migrations/`, and by hand. It needs the database tests to pass
+  (`db-test.yml`, the same job CI runs), takes a backup with the weekly
+  backup's script, then runs `scripts/migrate.mjs`: pending files in
+  filename order, one transaction each, stopping at the first failure. A
+  failure leaves the failing file with nothing behind, keeps the files
+  before it, records the run under Settings → System ("Database
+  migrations") and opens one `sync-failure` issue.
 
-```sql
-select
-  exists (select 1 from information_schema.columns
-           where table_name='transactions' and column_name='explanation') as has_005,
-  exists (select 1 from information_schema.columns
-           where table_name='goals' and column_name='slot')               as has_003;
-```
+**It does nothing until the owner opts in.** Without the `DATABASE_URL`
+secret the workflow prints one line and succeeds. The one-time steps:
 
-Adding a migration-gated column to a shared select list means adding it to
-`GATED_COLUMNS` in `src/lib/schema.js` in the same change. Forgetting is the bug.
+1. **Make this repository private** (Settings → General → Danger Zone →
+   Change visibility). The secret below can change the whole database, and
+   Actions logs on a public repository are world-readable.
+2. **Set up the weekly backup** if it is not already (see Backups). A real
+   migration run refuses to start without one.
+3. **Add the `DATABASE_URL` secret** (Settings → Secrets and variables →
+   Actions → New repository secret): Supabase → **Connect** → **Session
+   pooler** URI, with the database password filled in. It looks like
+   `postgresql://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres`.
+   Not the "Direct connection" (`db.<ref>.supabase.co`): it is IPv6-only and
+   GitHub's runners cannot reach it. Not the transaction pooler (port 6543).
+4. **Run it once as a dry run**: Actions → **Migrate Database** → Run
+   workflow, leave `dry_run` ticked and `baseline` empty. The log should end
+   with "refused: the ledger is empty" and a status of "The ledger
+   (jare_migrations) is not installed yet": that proves the connection and
+   that nothing would run blindly.
+5. **Baseline.** Every file 001–055 is already applied to the live database
+   (brought up to date by hand, 052's function under the name
+   `052b_diet_replace_items`), so mark them applied without running them.
+   Run the workflow with `baseline` set to `all-through-055`, first with
+   `dry_run` ticked (the log says "would install the ledger first by running
+   056_migration_ledger.sql" and "would mark 55 file(s)"), then again with
+   `dry_run` unticked. That installs the ledger by running 056, records
+   001–055 as `baseline`, then applies anything later. The same from a
+   laptop, with the session pooler URI in the environment:
+
+   ```bash
+   DATABASE_URL='postgresql://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres' \
+     node scripts/migrate.mjs --baseline all-through-055 --dry-run
+   DATABASE_URL='...' node scripts/migrate.mjs --baseline all-through-055 --apply
+   ```
+
+6. Settings → System → Database should read **Up to date**, without the
+   "checked by columns only" note. From then on 056 and every later file
+   apply on merge.
+
+Rules worth knowing:
+
+- `--status` (the default) lists pending files, rows the ledger has that
+  the repository does not, and **checksum drift**: an applied file edited
+  since. A drifted file is reported, never re-run; a change to an applied
+  migration belongs in a new file.
+- `--apply` refuses an empty ledger (it would re-run every file), and never
+  runs a file numbered at or below the highest baselined one. Such a file
+  is "held" and the run fails, because it usually means the baseline missed
+  something. Check the database; then either baseline it
+  (`--baseline 046`) or, only if it really is missing and safe to run,
+  name it with the workflow's `force` input (`--force 046_x.sql`).
+- `--dry-run` changes nothing in the database, and in the workflow the
+  backup step runs as a dry run too.
+- Nothing prints the connection string, the password or a row of data:
+  filenames, counts and Postgres's error message only.
+- A file pasted into the SQL editor is not in the ledger unless it is 056
+  itself. Paste one only in an emergency, then baseline it by number so
+  the next run does not try it again.
+
+Restore from a backup has never been tested (see Backups). The workflow
+takes a fresh one before every real run, so the first one is at least not
+made without a copy.
 
 ### A scheduled job cannot work out whose rows to write
 
@@ -392,8 +475,8 @@ Two Supabase projects with the same name are the other way this goes wrong:
 the app, the Actions secrets, the Claude connector and the SQL editor must
 all point at the same project ref. The Migrations page only lists migrations
 applied through the CLI or MCP; anything pasted into the SQL editor never
-appears there even when it worked, so check the banner in the app, not that
-page.
+appears there even when it worked, so check the banner in the app (or
+`node scripts/migrate.mjs --status`), not that page.
 
 ### The app shows an old build after a deploy
 
@@ -480,10 +563,15 @@ The next alert from them is filed on arrival.
 | Weekly recap (`weekly-recap.yml`) | Monday 09:17 | same, plus `OLLAMA_KEY` or `NVIDIA_KEY` | `weekly-recap` |
 | Month plan (`plan-month.yml`) | 1st to 7th, 05:17, until the month has drafts | same, plus an LLM key, and an active monthly coding goal on /goals | `plan-month` |
 | Weekly backup (`backup.yml`) | Sunday 03:41 | same, plus the `BACKUP_REPO` variable and `BACKUP_REPO_TOKEN` secret (see Backups) | `backup` |
+| Diet check-in (`diet-checkin.yml`) | 05:35 daily | same, plus an LLM key and the VAPID keys | `diet-checkin` |
+| Meal photo pruning (`prune-meal-photos.yml`) | Wednesday 02:47 | same | `prune-meal-photos` |
+| Database migrations (`migrate.yml`) | on a push to `main` touching `supabase/migrations/`, and by hand | `DATABASE_URL` (opt-in, see "Migrations and the deploy gap"), plus the backup's settings | `migrate` |
 | Keep schedules alive (`keepalive.yml`) | 1st and 15th, 04:23 | `actions: write` (automatic) | — |
 
-The last row exists because GitHub switches off every scheduled workflow in
-a public repository after 60 days without a commit, silently. Making the
+The keep-alive row exists because GitHub switches off every scheduled workflow in
+a public repository after 60 days without a commit, silently
+(`tests/keepalive.test.js` fails when a scheduled workflow is missing from
+its list). Making the
 repository private removes that rule and also stops the Actions logs, which
 print balances and bill names, from being world-readable; the keep-alive is
 then harmless. GitHub also starts a public repository's scheduled runs
@@ -544,7 +632,14 @@ by Gmail id, balance follow, the own-name and category-rule filing, the
 manual-entry match, debt linking, discovered accounts, `record_sync_run`,
 `reconcile_balances` (in the words `src/lib/health.js` parses),
 `snapshot_net_worth`, the grants, and row level security for a second
-account. CI runs it on every pull request. Locally it needs a Postgres 16
+account. Then it drives `scripts/migrate.mjs` against two more scratch
+databases: one applied by hand through 055 (the refusal on an empty
+ledger, `--baseline all-through-055`, apply of only the later files, a
+held file, checksum drift, a failing file rolled back alone, CLI output
+without the password) and one built from empty with `--fresh`. The
+migrator's rules themselves are unit-tested in `tests/migrations.test.js`.
+CI runs it on every pull request (`db-test.yml`), and `migrate.yml` runs
+the same job before it touches the live database. Locally it needs a Postgres 16
 you may create and drop a database on, never the live project:
 
 ```bash
@@ -552,7 +647,8 @@ sudo cp tests/sql/pg_cron-stub/* "$(pg_config --sharedir)/extension/"
 PGHOST=localhost PGUSER=postgres npm run test:db
 ```
 
-A new migration is covered the moment it is in the directory; a new rule
+A new migration is covered the moment it is in the directory (run
+`npm run migrations:list` so the app knows about it too); a new rule
 in a function deserves a check in the script beside it. The highest-value
 contribution is still a real bank email, **redacted**, added to
 `tests/fixtures/emails/` as the record of that bank's format: Zenith,
