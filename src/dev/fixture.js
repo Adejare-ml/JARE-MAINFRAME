@@ -21,6 +21,7 @@
  */
 
 import { buildForecastFixture } from './forecastFixture'
+import { learnFixtureResult, learnFixtureRows } from './learnFixture'
 
 const KEY = 'jare_fixture'
 
@@ -208,6 +209,7 @@ function buildTables(scenario) {
     week_recaps: [],
     meals: [],
     integrations: [],
+    learning_topics: learnFixtureRows(isoAt),
   }
 }
 
@@ -315,7 +317,17 @@ export async function maybeInstallFixture() {
   // read, so they are replaced as properties rather than patched.
   Object.defineProperty(supabase, 'functions', {
     configurable: true,
-    value: { invoke: async () => ({ data: { ok: true, providers: { ollama: true } }, error: null }) },
+    value: {
+      invoke: async (name, opts = {}) => {
+        // The learn function answers a canned result after a short wait, so
+        // the loading state can be seen too (src/dev/learnFixture.js).
+        if (name === 'learn') {
+          await new Promise((r) => setTimeout(r, 900))
+          return { data: learnFixtureResult(opts.body?.topic, { refresh: opts.body?.refresh === true }), error: null }
+        }
+        return { data: { ok: true, providers: { ollama: true } }, error: null }
+      },
+    },
   })
   Object.defineProperty(supabase, 'storage', {
     configurable: true,
