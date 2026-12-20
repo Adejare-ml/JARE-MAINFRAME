@@ -31,7 +31,7 @@
  */
 
 import { createClient } from '@supabase/supabase-js'
-import webpush from 'web-push'
+import * as webpush from 'web-push'
 import { buildReminderDigest, toPushPayload, classifySendError, alarmWithoutSubscriber, describeDigest } from '../src/lib/reminders.js'
 import { toDateOnly, daysAgo } from '../src/lib/queries.js'
 import { summarizeRuns, unwellJobs } from '../src/lib/health.js'

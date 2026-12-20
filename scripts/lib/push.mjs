@@ -7,7 +7,7 @@
  *
  * Added after Phase 4 for the Diet check-in; remind.mjs keeps its own copy.
  */
-import webpush from 'web-push'
+import * as webpush from 'web-push'
 import { toPushPayload } from '../../src/lib/reminders.js'
 
 const TTL_SECONDS = 12 * 60 * 60
