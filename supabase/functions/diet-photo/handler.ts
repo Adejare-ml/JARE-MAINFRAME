@@ -34,7 +34,11 @@
 import { FOOD_VISION_MD } from '../../../src/lib/diet/promptText.js'
 import { fillPrompt, visionUserMessage } from '../../../src/lib/diet/prompts.js'
 import { mergeEstimates, attachEstimates } from '../../../src/lib/diet/merge.js'
-import { slotForHour } from '../../../src/lib/diet/totals.js'
+import { slotForHour, localDay } from '../../../src/lib/diet/totals.js'
+// Dec 2026: the verdict is written here, with the same rules the app uses,
+// and the client id comes from the module the app looks the meal up with.
+import { mealVerdict } from '../../../src/lib/diet/verdict.js'
+import { photoClientId } from '../../../src/lib/diet/photoAttempt.js'
 import { loadLibraryWith } from '../_shared/library.ts'
 import { FoodVision, type FoodVisionT } from './schema.ts'
 
@@ -175,6 +179,14 @@ export function makeHandler(deps: Deps) {
     const path = typeof body.photo_path === 'string' ? body.photo_path : ''
     const m = PATH.exec(path)
     if (!m || m[1] !== owner) return json({ ok: false, reason: 'the photo path is not one of yours' })
+    const clientId = photoClientId(path)
+
+    // A photo already logged (a second request for the same upload): answer
+    // with that meal and read nothing again. log_diet_meal would refuse the
+    // duplicate anyway, but only after both models had been paid for, and
+    // the estimates of the first read would be overwritten.
+    const { data: existing } = await user.from('meal_logs').select('id, status, verdict').eq('client_id', clientId).eq('source', 'photo').maybeSingle()
+    if (existing?.id) return json({ ok: true, existing: true, meal_id: existing.id, sealed: existing.status !== 'auto', models: [] })
     const small = typeof body.small_image === 'string' ? body.small_image.replace(/\s+/g, '') : ''
     if (small && (small.length > 600_000 || !BASE64.test(small))) return json({ ok: false, reason: 'the small photo is not base64 or too large' })
     const note = typeof body.note === 'string' ? body.note.trim().slice(0, 300) : ''
@@ -214,8 +226,9 @@ export function makeHandler(deps: Deps) {
     if (merged.no_food) return json({ ok: true, no_food: true, entry: merged, models: estimates.map(summary) })
 
     const [hh] = localTime.split(':').map(Number)
+    // log_diet_meal answers {inserted, id, kcal, protein_g, ...} (048, 051).
     const { data: logged, error: logError } = await user.rpc('log_diet_meal', {
-      p_client_id: `photo-${path.split('/').pop()}`,
+      p_client_id: clientId,
       p_meal: { source: 'photo', status: 'auto', meal_slot: slotForHour(hh), raw_text: note || null },
       // No "check it" flags: nobody is asked to check a final reading.
       p_items: storageItems(merged.items).map((i) => ({ ...i, flagged: false, flag_reason: null })),
@@ -230,14 +243,32 @@ export function makeHandler(deps: Deps) {
     )
     if (estError) console.warn(`${SERVICE}: estimates not saved:`, estError.message)
 
+    // The verdict, from src/lib/diet/verdict.js against the day's other
+    // meals. It used to be written by the app when the owner tapped Done, so
+    // a sheet closed with the X, or a connection lost mid-read, left a sealed
+    // meal with none (Dec 2026). The coach's wording still comes later, from
+    // the app; this is the rule's verdict, which the coach is checked against.
+    const slot = slotForHour(hh)
+    const { data: dayRows } = await user.from('meal_logs').select('id, meal_slot, kcal').eq('eaten_on', localDay(now()))
+    const earlier = (dayRows || []).filter((r: { id: string }) => r.id !== mealId)
+    const mealTotals = { kcal: Number(logged.kcal ?? 0), protein_g: logged.protein_g == null ? undefined : Number(logged.protein_g) }
+    // buildLibrary is plain JS; its settings default (null) types it as never.
+    const verdictSettings = (lib.settings ?? {}) as { kcal_target?: number; meal_split?: object }
+    const v = mealVerdict({ settings: verdictSettings, slot, meal: mealTotals, earlier })
+    const verdict = v.verdict ? { verdict: v.verdict, reason: v.reason } : {}
+
     // Seal it (054): the reading is final and the owner cannot edit or delete
     // it. Done with the service role, because the owner's role may not
     // change a photo meal's status. The meal is logged 'auto' first only so
     // the owner's insert of the items is allowed; it is never left that way.
-    const { error: sealError } = await deps.adminClient().from('meal_logs').update({ status: 'confirmed', needs_review: false }).eq('id', mealId)
-    if (sealError) console.warn(`${SERVICE}: meal not sealed:`, sealError.message)
+    const { error: sealError } = await deps.adminClient().from('meal_logs').update({ status: 'confirmed', needs_review: false, ...verdict }).eq('id', mealId)
+    if (sealError) {
+      console.warn(`${SERVICE}: meal not sealed:`, sealError.message)
+      // The verdict changes no calorie, so the owner's role may write it (054).
+      if (v.verdict) await user.from('meal_logs').update(verdict).eq('id', mealId)
+    }
 
-    return json({ ok: true, meal_id: mealId, sealed: !sealError, entry: merged, models: estimates.map(summary) })
+    return json({ ok: true, meal_id: mealId, sealed: !sealError, verdict: v.verdict, reason: v.reason, entry: merged, models: estimates.map(summary) })
   }
 
   // ── worker: pending and estimate ─────────────────────────────────────────

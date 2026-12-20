@@ -17,6 +17,8 @@ import WeightTab from '../components/diet/WeightTab'
 import LibraryTab from '../components/diet/LibraryTab'
 import DietSettingsForm from '../components/diet/DietSettingsForm'
 import AddFoodSheet from '../components/diet/AddFoodSheet'
+import usePhotoRecovery, { recoveredMessage } from '../components/diet/usePhotoRecovery'
+import { toast } from '../lib/toast'
 
 const TABS = [
   ['today', 'Today'],
@@ -81,6 +83,15 @@ export default function Diet() {
     load()
   }, [load])
   useRealtimeRefresh(['meal_logs', 'meal_items', 'saved_meals', 'diet_settings'], load, { channelPrefix: 'diet', enabled: available })
+  // Dec 2026: a photo read the sheet never saw finish is settled on open.
+  const onRecovered = useCallback(
+    (found) => {
+      toast.success(recoveredMessage(found), { duration: 8000 })
+      load()
+    },
+    [load],
+  )
+  usePhotoRecovery(lib, onRecovered)
 
   useEffect(() => {
     if (params.get('add') === '1' || params.get('snap') === '1') {

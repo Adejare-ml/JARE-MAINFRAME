@@ -12,7 +12,7 @@ const PHOTO = `${OWNER}/2026/11/0b6c2d8e-6a5d-4c3e-9a8b-1f2e3d4c5b6a.jpg`
 type Row = Record<string, unknown>
 
 /** A recording stand-in for supabase-js: reads come from `tables`, writes are kept in `writes`. */
-function fakeDb(tables: Record<string, Row[] | Row | null>, userId: string | null = OWNER) {
+function fakeDb(tables: Record<string, Row[] | Row | null>, userId: string | null = OWNER, rpcData: Row = { id: 'meal-1', kcal: 0 }) {
   const writes: Array<{ op: string; table: string; value: unknown; filters?: Row }> = []
   const query = (table: string) => {
     const filters: Row = {}
@@ -49,7 +49,7 @@ function fakeDb(tables: Record<string, Row[] | Row | null>, userId: string | nul
     from: query,
     rpc: (name: string, args: Row) => {
       writes.push({ op: 'rpc', table: name, value: args })
-      return Promise.resolve({ data: { id: 'meal-1', kcal: 0 }, error: null })
+      return Promise.resolve({ data: rpcData, error: null })
     },
     auth: { getUser: () => Promise.resolve(userId ? { data: { user: { id: userId } }, error: null } : { data: null, error: { message: 'no' } }) },
     storage: {
@@ -74,9 +74,9 @@ const library = {
 const vision = (items: Row[], extra: Row = {}) => ({ items, totals: { kcal: 0, protein_g: 0, carbs_g: 0, fat_g: 0 }, image_quality: 'good', question: null, ...extra })
 const it_ = (o: Row) => ({ name: 'x', local_name: null, grams: 0, grams_low: 0, grams_high: 0, kcal: 0, protein_g: 0, carbs_g: 0, fat_g: 0, hidden: false, confidence: 0.8, basis: 'test', ...o })
 
-function setup(opts: { claude?: Array<ModelReply | Error>; nvidia?: Array<ModelReply | Error>; env?: Record<string, string>; tables?: Record<string, Row[] | Row | null>; user?: string | null } = {}) {
+function setup(opts: { claude?: Array<ModelReply | Error>; nvidia?: Array<ModelReply | Error>; env?: Record<string, string>; tables?: Record<string, Row[] | Row | null>; user?: string | null; rpcData?: Row } = {}) {
   const env: Record<string, string> = { ANTHROPIC_API_KEY: 'k', NVIDIA_API_KEY: 'k', DIET_WORKER_TOKEN: 'worker-secret-123', ALLOWED_ORIGIN: 'https://app.test', ...opts.env }
-  const user = fakeDb({ ...library, ...opts.tables }, opts.user === undefined ? OWNER : opts.user)
+  const user = fakeDb({ ...library, ...opts.tables }, opts.user === undefined ? OWNER : opts.user, opts.rpcData)
   const admin = fakeDb({ ...library, ...opts.tables })
   const calls = { claude: 0, nvidia: 0, prompts: [] as string[] }
   const queue = (list: Array<ModelReply | Error>) => () => {
@@ -130,6 +130,53 @@ Deno.test('analyze: two models, merged with median grams, logged, sealed by the 
   assertEquals(seal.filters, { id: 'meal-1' })
   assertEquals(body.sealed, true)
   assert(!user.writes.some((w) => w.table === 'meal_logs' && (w.value as Row).status === 'confirmed'))
+})
+
+// Added for "a meal cannot be lost or logged twice" (Dec 2026). The verdict
+// used to be written by the app when the owner tapped Done; a sheet closed
+// with the X, or a connection that dropped mid-read, left a sealed meal with
+// no verdict. It is now computed here, from src/lib/diet/verdict.js, and
+// written in the same update that seals the meal.
+Deno.test('analyze: the sealed meal carries its code verdict, so closing the sheet cannot leave it without one', async () => {
+  const breakfast = { id: 'b1', user_id: OWNER, eaten_on: '2026-11-10', meal_slot: 'breakfast', kcal: 400, source: 'saved', client_id: 'x' }
+  const settings = { ...library.diet_settings, kcal_target: 2000, meal_split: { breakfast: 0.2, lunch: 0.35, dinner: 0.3, snacks: 0.15 } }
+  const { handler, admin } = setup({ tables: { meal_logs: [breakfast], diet_settings: settings }, rpcData: { inserted: true, id: 'meal-1', kcal: 358, protein_g: 7.4 } })
+  const body = await (await handler(post({ action: 'analyze', photo_path: PHOTO, localTime: '13:10' }))).json()
+  assertEquals(body.ok, true)
+  const seal = admin.writes.find((w) => w.table === 'meal_logs' && w.op === 'update')!
+  const v = seal.value as Row
+  assertEquals(v.status, 'confirmed')
+  assertEquals(v.verdict, 'fits')
+  assertMatch(String(v.reason), /358 kcal and 7 g protein\. Leaves you 1,242 kcal/)
+  assertEquals(body.verdict, 'fits')
+})
+
+Deno.test('analyze: the day can no longer end under target, so the verdict is over', async () => {
+  const lunch = { id: 'l1', user_id: OWNER, eaten_on: '2026-11-10', meal_slot: 'lunch', kcal: 1900, source: 'manual', client_id: 'y' }
+  const settings = { ...library.diet_settings, kcal_target: 2000 }
+  const { handler, admin } = setup({ tables: { meal_logs: [lunch], diet_settings: settings }, rpcData: { inserted: true, id: 'meal-1', kcal: 358, protein_g: 7.4 } })
+  await handler(post({ action: 'analyze', photo_path: PHOTO, localTime: '13:10' }))
+  const seal = admin.writes.find((w) => w.table === 'meal_logs' && w.op === 'update')!
+  assertEquals((seal.value as Row).verdict, 'over')
+})
+
+Deno.test('analyze: a photo already logged under its client id answers with that meal, calls no model and logs nothing', async () => {
+  const done = { id: 'meal-0', user_id: OWNER, client_id: `photo-${PHOTO.split('/').pop()}`, source: 'photo', status: 'confirmed', photo_path: PHOTO, verdict: 'fits' }
+  const { handler, user, admin, calls } = setup({ tables: { meal_logs: [done] } })
+  const body = await (await handler(post({ action: 'analyze', photo_path: PHOTO }))).json()
+  assertEquals(body.ok, true)
+  assertEquals(body.meal_id, 'meal-0')
+  assertEquals(body.existing, true)
+  assertEquals([calls.claude, calls.nvidia], [0, 0])
+  assertEquals(user.writes.length, 0)
+  assertEquals(admin.writes.length, 0)
+})
+
+Deno.test('analyze: logs under photo-<file name>, the id the app looks the meal up by', async () => {
+  const { handler, user } = setup()
+  await handler(post({ action: 'analyze', photo_path: PHOTO }))
+  const rpc = user.writes.find((w) => w.op === 'rpc')!
+  assertEquals((rpc.value as Row).p_client_id, 'photo-0b6c2d8e-6a5d-4c3e-9a8b-1f2e3d4c5b6a.jpg')
 })
 
 Deno.test('analyze: refuses a photo path in someone else\'s folder', async () => {
