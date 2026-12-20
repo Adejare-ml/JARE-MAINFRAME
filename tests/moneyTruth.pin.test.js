@@ -9,8 +9,8 @@ import { summarizeMonth, safeToSpend } from '../src/lib/summary.js'
 import { excludeRefunded } from '../src/lib/refunds.js'
 import { goalProgress } from '../src/lib/planning.js'
 import { compareWeeks } from '../src/lib/weekreview.js'
-import { runQuery } from '../src/lib/nlQuery.js'
-import { wallets, transactions, goals, debts, TODAY, BUDGET_TARGET } from './fixtures/moneyFixture.js'
+import { runQuery, askContext } from '../src/lib/nlQuery.js'
+import { wallets, transactions, goals, debts, linkedRows, TODAY, BUDGET_TARGET } from './fixtures/moneyFixture.js'
 
 const liquidIds = new Set(wallets.filter((w) => ['bank', 'mobile', 'cash'].includes(w.type)).map((w) => w.id))
 const liquidBalance = wallets.filter((w) => w.is_active !== false && liquidIds.has(w.id)).reduce((s, w) => s + w.balance, 0)
@@ -56,10 +56,11 @@ describe('before one money truth', () => {
     expect(c.income.before).toBe(0)
   })
 
-  it('Ask: active wallets only, raw rows, typed amount_paid only', () => {
-    const activeLiquid = new Set(wallets.filter((w) => w.is_active !== false && liquidIds.has(w.id)).map((w) => w.id))
-    const ctx = { monthTransactions: month, liquidWalletIds: activeLiquid, goals, goalTransactions: month, wallets, debts }
-    expect(runQuery({ function: 'spendThisMonth' }, ctx).result.spent).toBe(193000)
-    expect(runQuery({ function: 'debtsOutstanding' }, ctx).result).toEqual({ iOwe: 80000, owedToMe: 25000, inCycles: 30000 })
+  it('Ask: was active wallets only, raw rows, typed amount_paid only; now the pages reading', () => {
+    // Before askContext: spent 193,000 (the deactivated wallet's 4,500
+    // dropped, nothing netted) and iOwe 80,000 (the linked 10,000 ignored).
+    const ctx = askContext({ wallets, transactions, goals, debts, linkedRows, budgetTarget: BUDGET_TARGET, today: TODAY })
+    expect(runQuery({ function: 'spendThisMonth' }, ctx).result.spent).toBe(152500)
+    expect(runQuery({ function: 'debtsOutstanding' }, ctx).result).toEqual({ iOwe: 70000, owedToMe: 25000, inCycles: 30000 })
   })
 })
