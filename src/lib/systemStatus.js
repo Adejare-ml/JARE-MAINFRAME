@@ -16,6 +16,9 @@ export const JOB_SHORT_NAMES = {
   'plan-month': 'Month plan',
   remind: 'Reminder',
   backup: 'Backup',
+  'diet-checkin': 'Diet check-in',
+  'prune-meal-photos': 'Photo prune',
+  migrate: 'Migrations',
 }
 
 export const shortName = (job) => JOB_SHORT_NAMES[job?.id] || job?.label || 'Job'

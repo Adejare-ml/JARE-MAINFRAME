@@ -27,13 +27,17 @@ jobs:
           script: |
             const { owner, repo } = context.repo
             // Every workflow with a schedule. snapshot-net-worth.yml is not
-            // one since 28 Sep 2026: that job runs in the database (037).
+            // one since 28 Sep 2026: that job runs in the database (037), and
+            // diet-ollama.yml is manual only. tests/keepalive.test.js fails
+            // when a workflow gains a schedule and is not listed here.
             const files = [
               'verify-repo.yml',
               'plan-month.yml',
               'weekly-recap.yml',
               'remind.yml',
               'backup.yml',
+              'diet-checkin.yml',
+              'prune-meal-photos.yml',
               'keepalive.yml',
             ]
             const failed = []

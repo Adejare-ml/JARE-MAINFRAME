@@ -37,6 +37,21 @@ describe('summarizeRuns', () => {
     expect(out.every((j) => j.status === STATUS.NEVER && j.lastRun === null)).toBe(true)
   })
 
+  it('watches the Diet jobs and the migrator, which record runs the app used to ignore', () => {
+    const ids = JOBS.map((j) => j.id)
+    expect(ids).toEqual(expect.arrayContaining(['diet-checkin', 'prune-meal-photos', 'migrate']))
+    const rows = [
+      { job: 'diet-checkin', finished_at: hoursAgo(40), ok: true, summary: null },
+      { job: 'migrate', finished_at: hoursAgo(24 * 90), ok: true, summary: '1 applied' },
+    ]
+    const out = summarizeRuns(rows, NOW)
+    expect(out.find((j) => j.id === 'diet-checkin').status).toBe(STATUS.STALE)
+    // Runs only when a migration lands, so a quiet season is not stale.
+    expect(out.find((j) => j.id === 'migrate').status).toBe(STATUS.OK)
+    const failed = summarizeRuns([{ job: 'migrate', finished_at: hoursAgo(1), ok: false, summary: '057_x.sql failed' }], NOW)
+    expect(failed.find((j) => j.id === 'migrate').status).toBe(STATUS.FAILING)
+  })
+
   it('reads a recent successful run as ok', () => {
     const [audit] = summarizeRuns([{ job: 'claude-audit', finished_at: hoursAgo(3), ok: true }], NOW)
     expect(audit.status).toBe(STATUS.OK)
