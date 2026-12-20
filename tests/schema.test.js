@@ -8,7 +8,15 @@ import {
   hasColumn,
   pendingMigrations,
   probeSchema,
+  probeLedger,
+  behindFromLedger,
+  behindText,
+  migrationName,
+  ledgerInUse,
+  setLedgerBehind,
+  LEDGER_FILE,
 } from '../src/lib/schema.js'
+import { MIGRATION_FILES } from '../src/lib/migrationFiles.js'
 import {
   transactionListColumns,
   transactionSummaryColumns,
@@ -323,5 +331,100 @@ describe('probeSchema', () => {
     }
     expect(await probeSchema(brokenClient)).toEqual([])
     expect(hasColumn('transactions.explanation')).toBe(true)
+  })
+})
+
+describe('the migration ledger (056)', () => {
+  const BUILT = ['001_a.sql', '046_payee_aware_manual_match.sql', '047_reconcile_carry.sql', LEDGER_FILE, '057_net_position.sql']
+  const upTo056 = BUILT.slice(0, 4)
+
+  it('names the files the build has and the ledger does not, function-only ones included', () => {
+    expect(behindFromLedger(upTo056, BUILT)).toEqual(['057_net_position.sql'])
+    expect(behindFromLedger(['001_a.sql', LEDGER_FILE], BUILT)).toEqual(['046_payee_aware_manual_match.sql', '047_reconcile_carry.sql', '057_net_position.sql'])
+    expect(behindFromLedger(BUILT, BUILT)).toEqual([])
+  })
+
+  it('cannot say anything while the ledger records only itself (056 pasted, not yet baselined)', () => {
+    expect(behindFromLedger([LEDGER_FILE], BUILT)).toBeNull()
+    expect(behindFromLedger([], BUILT)).toBeNull()
+    expect(behindFromLedger(null, BUILT)).toBeNull()
+    expect(behindFromLedger({ files: [] }, BUILT)).toBeNull()
+  })
+
+  it('ignores files the database has and this build does not (an older deploy)', () => {
+    expect(behindFromLedger([...BUILT, '058_later.sql'], BUILT)).toEqual([])
+  })
+
+  it('compares with the build\'s own list by default', () => {
+    expect(behindFromLedger(MIGRATION_FILES)).toEqual([])
+    expect(behindFromLedger(MIGRATION_FILES.slice(0, -1))).toEqual([MIGRATION_FILES.at(-1)])
+  })
+
+  it('says it in plain words', () => {
+    expect(behindText([])).toBeNull()
+    expect(behindText(['057_net_position.sql'])).toBe('Database behind: 057_net_position')
+    expect(behindText(['046_a.sql', '047_b.sql'])).toBe('Database behind: 046_a, 047_b')
+    expect(behindText(['1.sql', '2.sql', '3.sql', '4.sql', '5.sql'])).toBe('Database behind: 1, 2, 3 and 2 more')
+    expect(migrationName('057_net_position.sql')).toBe('057_net_position')
+  })
+
+  it('adds the ledger\'s answer to the column check', () => {
+    setSchemaCapabilities(['transactions.explanation'])
+    setLedgerBehind(['057_net_position.sql'])
+    expect(ledgerInUse()).toBe(true)
+    expect(pendingMigrations()).toEqual(['005_llm_categorization.sql', '057_net_position.sql'])
+    resetSchemaCapabilities()
+    expect(ledgerInUse()).toBe(false)
+    expect(pendingMigrations()).toEqual([])
+  })
+
+  const tablesOk = {
+    from: () => ({ select: () => ({ limit: async () => ({ data: [], error: null }) }) }),
+  }
+
+  it('probeSchema reads jare_schema_version() and reports a function-only migration', async () => {
+    const calls = []
+    const client = {
+      ...tablesOk,
+      rpc: async (name) => {
+        calls.push(name)
+        return { data: MIGRATION_FILES.filter((f) => f !== '047_reconcile_carry.sql'), error: null }
+      },
+    }
+    expect(await probeSchema(client)).toEqual([])
+    expect(calls).toEqual(['jare_schema_version'])
+    expect(ledgerInUse()).toBe(true)
+    expect(pendingMigrations()).toEqual(['047_reconcile_carry.sql'])
+    expect(behindText(pendingMigrations())).toBe('Database behind: 047_reconcile_carry')
+  })
+
+  it('falls back to the column check silently before 056 exists', async () => {
+    const warn = console.warn
+    const warned = []
+    console.warn = (...args) => warned.push(args.join(' '))
+    try {
+      const client = {
+        ...tablesOk,
+        rpc: async () => ({ data: null, error: { code: 'PGRST202', message: 'Could not find the function public.jare_schema_version without parameters in the schema cache' } }),
+      }
+      expect(await probeSchema(client)).toEqual([])
+      expect(ledgerInUse()).toBe(false)
+      expect(pendingMigrations()).toEqual([])
+      expect(warned).toEqual([])
+    } finally {
+      console.warn = warn
+    }
+  })
+
+  it('never throws, and treats any other failure as "cannot say"', async () => {
+    const warn = console.warn
+    console.warn = () => {}
+    try {
+      expect(await probeLedger({ rpc: async () => { throw new Error('offline') } })).toBeNull()
+      expect(await probeLedger({ rpc: async () => ({ data: null, error: { code: '500', message: 'boom' } }) })).toBeNull()
+      expect(await probeLedger({})).toBeNull()
+    } finally {
+      console.warn = warn
+    }
   })
 })

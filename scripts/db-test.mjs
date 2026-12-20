@@ -6,10 +6,13 @@
  * checks in reconcile_balances and snapshot_net_worth, and until this
  * existed no test executed any of them: 1,000 vitest cases guarded the
  * JavaScript and the SQL shipped blind onto the only copy of the ledger.
- * This applies the 44 files in the README's fresh-project order (013,
+ * This applies every file in the README's fresh-project order (013,
  * then 001 to 012, then an account, then 014 onwards) with the Supabase
  * pieces stubbed (tests/sql/supabase-stubs.sql, tests/sql/pg_cron-stub),
- * and asserts what the functions answer and what they write.
+ * and asserts what the functions answer and what they write. Then it
+ * drives scripts/migrate.mjs against two more scratch databases: one
+ * brought up to date by hand through 055 (status, baseline, apply, held
+ * files, drift, a failing file) and one built from empty with --fresh.
  *
  * Needs a Postgres 16 it may create and drop a database on, reachable
  * through the usual PG* variables or DATABASE_URL, and the pg_cron stub
@@ -20,11 +23,14 @@
  *   PGHOST=... PGPORT=... PGUSER=postgres npm run test:db
  */
 
-import { readdirSync, readFileSync } from 'node:fs'
+import { readdirSync, readFileSync, mkdtempSync, copyFileSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import pg from 'pg'
 import { readReconcileSummary } from '../src/lib/health.js'
+import * as migrate from './migrate.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const MIGRATIONS = join(ROOT, 'supabase', 'migrations')
@@ -40,13 +46,13 @@ function adminConfig() {
   return { database: process.env.PGDATABASE || 'postgres' }
 }
 
-function testConfig() {
+function testConfig(name = TEST_DB) {
   if (process.env.DATABASE_URL) {
     const url = new URL(process.env.DATABASE_URL)
-    url.pathname = `/${TEST_DB}`
+    url.pathname = `/${name}`
     return { connectionString: url.toString() }
   }
-  return { database: TEST_DB }
+  return { database: name }
 }
 
 // ───────────────────────────────────────────────────────────────
@@ -64,14 +70,14 @@ function orderedMigrations() {
   return { baseline: baseline[0], early, later, all: files }
 }
 
-async function recreateDatabase() {
+async function recreateDatabase(name = TEST_DB) {
   const admin = new Client(adminConfig())
   await admin.connect()
   try {
     const { rows } = await admin.query('select current_database() as db')
-    if (rows[0].db === TEST_DB) throw new Error(`the admin connection must not be to ${TEST_DB} itself`)
-    await admin.query(`drop database if exists ${quoteIdent(TEST_DB)} with (force)`)
-    await admin.query(`create database ${quoteIdent(TEST_DB)}`)
+    if (rows[0].db === name) throw new Error(`the admin connection must not be to ${name} itself`)
+    await admin.query(`drop database if exists ${quoteIdent(name)} with (force)`)
+    await admin.query(`create database ${quoteIdent(name)}`)
   } finally {
     await admin.end()
   }
@@ -92,16 +98,26 @@ async function applyFile(client, file, dir = MIGRATIONS) {
   }
 }
 
-async function applyAll(client) {
+/**
+ * The fresh-project order, by hand, as the SQL editor would. `upTo` stops
+ * after that file number (the migrator checks build a database "applied by
+ * hand through 055" this way).
+ */
+async function applyAll(client, { upTo = Infinity } = {}) {
   const order = orderedMigrations()
+  const within = (f) => Number(f.slice(0, 3)) <= upTo
   await applyFile(client, 'supabase-stubs.sql', join(ROOT, 'tests', 'sql'))
   await applyFile(client, order.baseline)
-  for (const f of order.early) await applyFile(client, f)
+  for (const f of order.early.filter(within)) await applyFile(client, f)
   // "sign in to the app once (014 needs an account to claim rows for)"
+  await signIn(client)
+  for (const f of order.later.filter(within)) await applyFile(client, f)
+  return order.all.filter(within).length
+}
+
+async function signIn(client) {
   await client.query('insert into auth.users (id, email) values ($1, $2)', [OWNER, 'owner@example.test'])
   await client.query("select set_config('request.jwt.claims', $1, false)", [CLAIMS])
-  for (const f of order.later) await applyFile(client, f)
-  return order.all.length
 }
 
 // ───────────────────────────────────────────────────────────────
@@ -463,8 +479,10 @@ async function runChecks() {
        where n.nspname = 'public' and c.relkind = 'r' order by 1`)
     const noRls = rows.filter((r) => !r.relrowsecurity).map((r) => r.relname)
     eq(noRls.join(','), '', 'tables without RLS')
-    // jare_owner is revoked from every role and has no policy on purpose (035).
-    const noPolicy = rows.filter((r) => r.relrowsecurity && r.policies === 0 && r.relname !== 'jare_owner').map((r) => r.relname)
+    // jare_owner (035) and jare_migrations (056) are revoked from every API
+    // role and have no policy on purpose: no browser reads either directly.
+    const closed = ['jare_owner', 'jare_migrations']
+    const noPolicy = rows.filter((r) => r.relrowsecurity && r.policies === 0 && !closed.includes(r.relname)).map((r) => r.relname)
     eq(noPolicy.join(','), '', 'tables with RLS but no policy')
   })
 
@@ -809,6 +827,233 @@ async function runChecks() {
 }
 
 // ───────────────────────────────────────────────────────────────
+// 2b. The migrator (scripts/migrate.mjs) against its own scratch databases
+// ───────────────────────────────────────────────────────────────
+
+/**
+ * A copy of the migrations folder, files numbered up to `upTo`, plus extra
+ * files written for the test. The real folder is never touched.
+ */
+function scratchFolder(upTo, extra = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'jare-migrate-'))
+  for (const f of readdirSync(MIGRATIONS).filter((n) => /^\d{3}_.*\.sql$/.test(n) && Number(n.slice(0, 3)) <= upTo)) {
+    copyFileSync(join(MIGRATIONS, f), join(dir, f))
+  }
+  for (const [name, text] of Object.entries(extra)) writeFileSync(join(dir, name), text)
+  return dir
+}
+
+const LATER = {
+  '057_probe_later.sql': 'create or replace function jare_probe_057() returns int language sql as $$ select 57 $$;\n',
+  '058_probe_table.sql': 'create table if not exists probe_058 (id int primary key);\n',
+}
+
+async function runMigratorChecks() {
+  const quiet = () => {}
+  const lines = []
+  const keep = (line) => lines.push(line)
+  const liveName = `${TEST_DB}_ledger`
+  const freshName = `${TEST_DB}_fresh`
+
+  // A database brought up to date by hand through 055, like the live one,
+  // with no ledger.
+  await recreateDatabase(liveName)
+  const live = new Client(testConfig(liveName))
+  await live.connect()
+  const lq = async (sql, params = []) => (await live.query(sql, params)).rows
+  const dir = scratchFolder(56, LATER)
+  try {
+    await applyAll(live, { upTo: 55 })
+
+    await check('migrator: status before the ledger exists says so, and apply refuses', async () => {
+      const { status: s } = await migrate.status(live, { dir, log: quiet })
+      eq(s.installed, false, 'installed')
+      const r = await migrate.apply(live, { dir, log: keep, record: false })
+      assert(r.refused && /baseline/.test(r.refused), `apply was not refused: ${JSON.stringify(r)}`)
+      eq(r.applied.length, 0, 'files run on an empty ledger')
+      eq((await lq("select to_regclass('public.jare_migrations') is null as gone"))[0].gone, true, 'a refused apply installed the ledger')
+    })
+
+    await check('migrator: an empty --baseline is refused; a dry run writes nothing', async () => {
+      let refused = false
+      try {
+        await migrate.baseline(live, '', { dir, log: quiet })
+      } catch (err) {
+        refused = /explicit list/.test(err.message)
+      }
+      assert(refused, 'empty baseline accepted')
+      await migrate.baseline(live, 'all-through-055', { dir, dryRun: true, log: quiet })
+      eq((await lq("select to_regclass('public.jare_migrations') is null as gone"))[0].gone, true, 'a dry run installed the ledger')
+    })
+
+    await check('migrator: baseline all-through-055 installs the ledger and marks 001-055 without running them', async () => {
+      const before = (await lq("select count(*)::int as n from pg_proc where proname = 'log_manual_transaction'"))[0].n
+      const r = await migrate.baseline(live, 'all-through-055', { dir, log: quiet })
+      const repoThrough55 = readdirSync(dir).filter((n) => /^\d{3}_.*\.sql$/.test(n) && Number(n.slice(0, 3)) <= 55).length
+      eq(r.marked.length, repoThrough55, 'files marked')
+      const rows = await lq('select filename, applied_by, checksum from jare_migrations order by filename')
+      eq(rows.find((x) => x.filename === '056_migration_ledger.sql')?.applied_by, 'migrate.mjs', '056 recorded as run')
+      assert(rows.every((x) => x.checksum && /^[0-9a-f]{64}$/.test(x.checksum)), 'a row without a checksum')
+      eq(rows.filter((x) => x.applied_by === 'baseline').length, repoThrough55, 'baseline rows')
+      // 002 re-run would add a second log_manual_transaction (README).
+      eq((await lq("select count(*)::int as n from pg_proc where proname = 'log_manual_transaction'"))[0].n, before, 'log_manual_transaction overloads')
+    })
+
+    await check('migrator: after the baseline only the later files are pending, and apply runs just those', async () => {
+      const { status: s } = await migrate.status(live, { dir, log: quiet })
+      eq(s.pending.join(','), '057_probe_later.sql,058_probe_table.sql', 'pending')
+      const r = await migrate.apply(live, { dir, log: quiet })
+      eq(r.ok, true, 'ok')
+      eq(r.applied.join(','), '057_probe_later.sql,058_probe_table.sql', 'applied')
+      eq((await lq('select jare_probe_057() as n'))[0].n, 57, '057 ran')
+      const after = await migrate.status(live, { dir, log: quiet })
+      eq(after.status.pending.length, 0, 'pending after apply')
+      eq((await lq("select applied_by from jare_migrations where filename = '057_probe_later.sql'"))[0].applied_by, 'migrate.mjs', 'applied_by')
+      const again = await migrate.apply(live, { dir, log: quiet })
+      eq(again.applied.length, 0, 'a second apply ran something')
+      const run = (await lq("select ok, summary from sync_runs where job = 'migrate' order by finished_at desc limit 1"))[0]
+      assert(run && run.ok === true && /2 applied/.test(run.summary), `sync_runs note: ${JSON.stringify(run)}`)
+    })
+
+    await check('migrator: the app reads the applied filenames through jare_schema_version(), anon cannot', async () => {
+      await live.query('set role authenticated')
+      try {
+        const v = (await lq('select jare_schema_version() as v'))[0].v
+        assert(Array.isArray(v) && v.includes('057_probe_later.sql') && v.includes('056_migration_ledger.sql') && v.some((f) => f.startsWith('001_')), `version: ${v.slice(0, 3)}`)
+        let blocked = false
+        try {
+          await lq('select count(*) from jare_migrations')
+        } catch {
+          blocked = true
+        }
+        assert(blocked, 'authenticated read jare_migrations directly')
+      } finally {
+        await live.query('reset role')
+      }
+      await live.query('set role anon')
+      let anonBlocked = false
+      try {
+        await lq('select jare_schema_version()')
+      } catch {
+        anonBlocked = true
+      } finally {
+        await live.query('reset role')
+      }
+      assert(anonBlocked, 'anon executed jare_schema_version()')
+    })
+
+    await check('migrator: a file at or below the baseline missing from the ledger is held, never re-run, unless forced', async () => {
+      const victim = readdirSync(dir).find((n) => n.startsWith('009_'))
+      await live.query('delete from jare_migrations where filename = $1', [victim])
+      const { status: s } = await migrate.status(live, { dir, log: quiet })
+      eq(s.belowBaseline.join(','), victim, 'held')
+      const r = await migrate.apply(live, { dir, log: quiet, record: false })
+      eq(r.ok, false, 'a held file reads as not ok')
+      eq(r.applied.length, 0, 'ran a held file')
+      const forced = await migrate.apply(live, { dir, dryRun: true, force: [victim], log: quiet })
+      eq(forced.planned.join(','), victim, 'forced dry run plan')
+      await migrate.baseline(live, victim.slice(0, 3), { dir, log: quiet })
+    })
+
+    await check('migrator: a row pasted by hand without a checksum takes the file\'s on the next real run', async () => {
+      await live.query("update jare_migrations set checksum = null, applied_by = 'hand' where filename = '056_migration_ledger.sql'")
+      eq((await migrate.status(live, { dir, log: quiet })).status.unchecked.join(','), '056_migration_ledger.sql', 'unchecked')
+      await migrate.apply(live, { dir, dryRun: true, log: quiet })
+      eq((await lq("select checksum from jare_migrations where filename = '056_migration_ledger.sql'"))[0].checksum, null, 'a dry run wrote a checksum')
+      await migrate.apply(live, { dir, log: quiet, record: false })
+      const after = (await migrate.status(live, { dir, log: quiet })).status
+      eq(after.unchecked.length + after.drift.length, 0, 'unchecked or drift after adopting')
+    })
+
+    await check('migrator: a file edited after it was applied is reported as drift and not re-run', async () => {
+      writeFileSync(join(dir, '057_probe_later.sql'), `${LATER['057_probe_later.sql']}-- edited later\n`)
+      const { status: s, lines: out } = await migrate.status(live, { dir, log: quiet })
+      eq(s.drift.join(','), '057_probe_later.sql', 'drift')
+      assert(out.some((l) => /drift/.test(l) && l.includes('057_probe_later.sql')), `status lines: ${out.join(' | ')}`)
+      const r = await migrate.apply(live, { dir, log: quiet, record: false })
+      eq(r.applied.length, 0, 'drifted file re-run')
+    })
+
+    await check('migrator: a failing file rolls back alone and the run stops there', async () => {
+      writeFileSync(join(dir, '059_probe_ok.sql'), 'create table probe_059 (id int);\n')
+      writeFileSync(join(dir, '060_probe_bad.sql'), "create table probe_060 (id int);\nselect 1 / 0;\n")
+      writeFileSync(join(dir, '061_probe_after.sql'), 'create table probe_061 (id int);\n')
+      const r = await migrate.apply(live, { dir, log: keep })
+      eq(r.ok, false, 'ok')
+      eq(r.applied.join(','), '059_probe_ok.sql', 'applied before the failure')
+      eq(r.failed, '060_probe_bad.sql', 'failed')
+      const t = (await lq("select to_regclass('probe_059') is not null as a, to_regclass('probe_060') is not null as b, to_regclass('probe_061') is not null as c"))[0]
+      eq(t.a, true, '059 kept')
+      eq(t.b, false, "060's table survived its own failure")
+      eq(t.c, false, '061 attempted after a failure')
+      const recorded = (await lq("select array_agg(filename order by filename) as f from jare_migrations where filename like '06%'"))[0].f || []
+      eq(recorded.join(','), '', 'ledger rows for 060/061')
+      const run = (await lq("select ok, summary from sync_runs where job = 'migrate' order by finished_at desc limit 1"))[0]
+      assert(run && run.ok === false && /060_probe_bad\.sql failed/.test(run.summary), `sync_runs note: ${JSON.stringify(run)}`)
+      assert(lines.some((l) => /060_probe_bad\.sql: division by zero/.test(l)), 'the failure names the file and the error')
+    })
+
+    await check('migrator: the CLI reports status without printing the connection string or password', async () => {
+      const url = cliUrl(liveName)
+      const res = spawnSync(process.execPath, [join(ROOT, 'scripts', 'migrate.mjs'), '--status'], {
+        env: { ...process.env, DATABASE_URL: url, PGSSLMODE: 'disable' },
+        encoding: 'utf8',
+      })
+      eq(res.status, 0, `exit status (stderr: ${res.stderr.trim()})`)
+      const out = res.stdout + res.stderr
+      assert(/applied, \d+ pending/.test(out), `status output: ${out}`)
+      const pass = new URL(url).password
+      if (pass) assert(!out.includes(pass), 'printed the password')
+      assert(!out.includes(url), 'printed the URL')
+      const none = spawnSync(process.execPath, [join(ROOT, 'scripts', 'migrate.mjs'), '--status'], { env: { ...process.env, DATABASE_URL: '' }, encoding: 'utf8' })
+      eq(none.status, 1, 'exit status without DATABASE_URL')
+    })
+  } finally {
+    await live.end()
+    rmSync(dir, { recursive: true, force: true })
+  }
+
+  // A brand-new project: every file from empty, in the fresh-project order.
+  await recreateDatabase(freshName)
+  const fresh = new Client(testConfig(freshName))
+  await fresh.connect()
+  const freshDir = scratchFolder(999)
+  try {
+    await applyFile(fresh, 'supabase-stubs.sql', join(ROOT, 'tests', 'sql'))
+    await signIn(fresh)
+    await check('migrator: --fresh applies every file from empty, then status shows nothing pending', async () => {
+      const r = await migrate.apply(fresh, { dir: freshDir, fresh: true, log: keep, record: false })
+      assert(r.ok, `fresh apply failed at ${r.failed}: ${lines.slice(-3).join(' | ')}`)
+      const total = readdirSync(freshDir).filter((n) => /^\d{3}_.*\.sql$/.test(n)).length
+      eq(r.applied.length + 1, total, 'files applied (plus the ledger, installed first)')
+      eq(r.applied[0].slice(0, 3), '013', 'first file')
+      const { status: s } = await migrate.status(fresh, { dir: freshDir, log: quiet })
+      eq(s.pending.length, 0, 'pending')
+      eq(s.drift.length + s.unknown.length + s.unchecked.length, 0, 'drift, unknown or unchecked')
+      const again = await migrate.apply(fresh, { dir: freshDir, fresh: true, log: quiet, record: false })
+      assert(/new project/.test(again.refused || ''), '--fresh on a recorded ledger was not refused')
+    })
+  } finally {
+    await fresh.end()
+    rmSync(freshDir, { recursive: true, force: true })
+  }
+}
+
+/** A URL for the CLI, from DATABASE_URL or the PG* variables. */
+function cliUrl(name) {
+  if (process.env.DATABASE_URL) {
+    const url = new URL(process.env.DATABASE_URL)
+    url.pathname = `/${name}`
+    return url.toString()
+  }
+  const user = encodeURIComponent(process.env.PGUSER || 'postgres')
+  const pass = process.env.PGPASSWORD ? `:${encodeURIComponent(process.env.PGPASSWORD)}` : ''
+  const host = process.env.PGHOST || 'localhost'
+  const port = process.env.PGPORT || '5432'
+  return `postgres://${user}${pass}@${host}:${port}/${name}`
+}
+
+// ───────────────────────────────────────────────────────────────
 // 3. Run
 // ───────────────────────────────────────────────────────────────
 
@@ -825,6 +1070,7 @@ async function main() {
   } finally {
     await client.end()
   }
+  await runMigratorChecks()
   const failed = results.filter((r) => !r.ok)
   console.log('─'.repeat(64))
   console.log(`${results.length - failed.length} passed, ${failed.length} failed`)

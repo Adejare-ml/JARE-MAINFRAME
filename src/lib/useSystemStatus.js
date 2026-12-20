@@ -9,7 +9,7 @@
  */
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from './supabase.js'
-import { hasColumn } from './schema.js'
+import { hasColumn, pendingMigrations } from './schema.js'
 import { railState, latestRun } from './systemStatus.js'
 
 export const REFRESH_MIN_MS = 5 * 60 * 1000
@@ -73,7 +73,9 @@ function useSystemStatusSource() {
   }, [fetchRuns])
 
   return useMemo(() => {
-    const rail = railState({ available, loading, offline: !online || failed, rows })
+    // pendingMigrations is settled before anything mounts (App waits for
+    // the schema probe), so reading it here is reading a constant.
+    const rail = railState({ available, loading, offline: !online || failed, rows, behind: pendingMigrations() })
     return { available, loading, rows, failed, online, pulseKey, rail, refresh: () => fetchRuns(true) }
   }, [available, loading, rows, failed, online, pulseKey, fetchRuns])
 }

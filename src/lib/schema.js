@@ -14,7 +14,18 @@
  * should have, the credentials to alter the database. What has to change is the
  * consequence. A column the database has not caught up to should cost you that
  * column and a banner telling you which file to run — not the whole ledger.
+ *
+ * Columns only show migrations that add columns. A file that changes nothing
+ * but a function (046, 047) was invisible here, which is how two of them went
+ * unapplied for weeks. Since 056 the database keeps a ledger of the files it
+ * has (jare_migrations, written by scripts/migrate.mjs), and probeSchema also
+ * compares jare_schema_version() with the files this build was made from
+ * (src/lib/migrationFiles.js), so the banner says "Database behind:
+ * 057_net_position" whatever the file changes. Before 056, or before the
+ * owner baselines it, the column check is the whole answer, as it was.
  */
+
+import { MIGRATION_FILES } from './migrationFiles.js'
 
 /**
  * Every column that arrives with a migration rather than the base schema,
@@ -218,6 +229,9 @@ export function isMissingTableError(error) {
 // `resetSchemaCapabilities` exists so tests are not order-dependent.
 let missing = new Set()
 let probed = false
+// What the migration ledger says is missing (056), or null when the ledger
+// cannot answer: not applied yet, not baselined yet, or the call failed.
+let ledgerBehind = null
 
 /** Record the probe result. Called once, by probeSchema. */
 export function setSchemaCapabilities(missingKeys) {
@@ -229,6 +243,17 @@ export function setSchemaCapabilities(missingKeys) {
 export function resetSchemaCapabilities() {
   missing = new Set()
   probed = false
+  ledgerBehind = null
+}
+
+/** Record what the ledger says is missing (null: the ledger cannot say). */
+export function setLedgerBehind(files) {
+  ledgerBehind = Array.isArray(files) ? [...files] : null
+}
+
+/** True when the pending list comes from the migration ledger, not just columns. */
+export function ledgerInUse() {
+  return ledgerBehind !== null
 }
 
 /**
@@ -244,9 +269,88 @@ export function hasColumn(key) {
   return !missing.has(key)
 }
 
-/** The migration files that still need running, deduplicated, in order. */
+/**
+ * The migration files that still need running, deduplicated, in order:
+ * every file the ledger does not record (when it can answer), plus any
+ * file whose gated column is missing, whatever the ledger says.
+ */
 export function pendingMigrations() {
-  return [...new Set([...missing].map((key) => GATED_COLUMNS[key]).filter(Boolean))].sort()
+  const fromColumns = [...missing].map((key) => GATED_COLUMNS[key]).filter(Boolean)
+  return [...new Set([...fromColumns, ...(ledgerBehind || [])])].sort()
+}
+
+// ───────────────────────────────────────────────────────────────
+// The migration ledger (056): what the database says it has
+// ───────────────────────────────────────────────────────────────
+
+/** The migration that creates the ledger; it records itself. */
+export const LEDGER_FILE = '056_migration_ledger.sql'
+
+/**
+ * The files the app was built with that the ledger does not record.
+ *
+ * null, meaning "the ledger cannot say", when the answer is not a list, or
+ * when the ledger records nothing but itself: 056 pasted in the SQL editor
+ * before the owner has baselined (scripts/migrate.mjs --baseline) would
+ * otherwise report every file from 001 as missing.
+ *
+ * @param {unknown} applied - jare_schema_version()'s answer
+ * @param {string[]} [built] - the files the app was built with
+ * @returns {string[]|null}
+ */
+export function behindFromLedger(applied, built = MIGRATION_FILES) {
+  if (!Array.isArray(applied)) return null
+  if (applied.filter((f) => f !== LEDGER_FILE).length === 0) return null
+  const have = new Set(applied)
+  return built.filter((f) => !have.has(f)).sort()
+}
+
+/** True when an RPC error means the function is not there (yet). */
+function isMissingFunction(error) {
+  if (!error) return false
+  if (error.code === 'PGRST202' || error.code === '42883') return true
+  return /could not find the function|function .* does not exist/i.test(error.message || '')
+}
+
+/**
+ * Ask the ledger which files are applied. Never throws: before 056 the
+ * function does not exist and the answer is null, silently, and the column
+ * check below stays the whole answer.
+ *
+ * @param {object} client - the supabase client
+ * @returns {Promise<string[]|null>} files behind, or null
+ */
+export async function probeLedger(client) {
+  if (typeof client?.rpc !== 'function') return null
+  try {
+    const { data, error } = await client.rpc('jare_schema_version')
+    if (error) {
+      if (!isMissingFunction(error)) console.warn('Migration ledger unavailable:', error.message)
+      return null
+    }
+    return behindFromLedger(data)
+  } catch (err) {
+    console.warn('Migration ledger unavailable:', err?.message || err)
+    return null
+  }
+}
+
+/** '057_net_position.sql' -> '057_net_position', the name a person reads. */
+export function migrationName(file) {
+  return String(file || '').replace(/\.sql$/, '')
+}
+
+/**
+ * The plain words: "Database behind: 057_net_position", or null when the
+ * database is up to date. Long lists are cut after three names.
+ *
+ * @param {string[]} pending - filenames
+ */
+export function behindText(pending) {
+  if (!Array.isArray(pending) || pending.length === 0) return null
+  const names = pending.map(migrationName)
+  const shown = names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ')
+  return `Database behind: ${shown}`
 }
 
 /** True once probeSchema has run. Lets the banner stay hidden until we know. */
@@ -278,6 +382,9 @@ export function schemaProbed() {
  * configured backend cannot be unit-tested -- which is precisely how a column
  * list nobody could test in isolation reached production.
  *
+ * Alongside the columns it asks the migration ledger (probeLedger), whose
+ * answer pendingMigrations adds to theirs.
+ *
  * @param {object} client - the supabase client
  * @returns {Promise<string[]>} the missing keys, also stored for hasColumn
  */
@@ -290,6 +397,9 @@ export async function probeSchema(client) {
   }
 
   const absent = []
+
+  // The ledger's answer, alongside the column probe rather than after it.
+  const ledger = probeLedger(client)
 
   await Promise.all(
     [...byTable.entries()].map(async ([table, columns]) => {
@@ -321,6 +431,8 @@ export async function probeSchema(client) {
   )
 
   setSchemaCapabilities(absent)
+  setLedgerBehind(await ledger)
+  if (ledgerBehind && ledgerBehind.length > 0) console.warn(`${behindText(ledgerBehind)} (migration ledger).`)
   if (absent.length > 0) {
     console.warn(
       `Database is behind the app. Missing: ${absent.join(', ')}. ` +

@@ -145,6 +145,14 @@ export const JOBS = [
   // Records ok=false, on purpose, until that repository and its token are
   // set up; read here as a setup step (amber), not a failure.
   { id: 'backup', label: 'Weekly backup', staleAfterHours: 8 * 24, readReport: readBackupSummary },
+  // The Diet jobs (diet-checkin.yml at 05:35 UTC daily, prune-meal-photos.yml
+  // on Wednesdays). Both recorded runs from the start; nothing read them.
+  { id: 'diet-checkin', label: 'Diet check-in', staleAfterHours: 30 },
+  { id: 'prune-meal-photos', label: 'Meal photo pruning', staleAfterHours: 8 * 24 },
+  // Database migrations (migrate.yml, scripts/migrate.mjs). Runs only when a
+  // migration lands on main, so it is never stale; a failed apply is red.
+  // "Never run" until the owner adds the DATABASE_URL secret.
+  { id: 'migrate', label: 'Database migrations', staleAfterHours: Infinity },
 ]
 
 /**

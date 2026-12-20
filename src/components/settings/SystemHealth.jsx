@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { supabase } from '../../lib/supabase'
-import { hasColumn, pendingMigrations } from '../../lib/schema'
+import { hasColumn, pendingMigrations, behindText, ledgerInUse } from '../../lib/schema'
 import { timeAgo } from '../../lib/formatters'
 import { STATUS, summarizeRuns, gmailCursorStatus, overallStatus, jobTitle } from '../../lib/health'
 import { useEdgeFunctionStatus } from '../../hooks/useEdgeFunctionStatus'
@@ -202,10 +202,23 @@ export default function SystemHealth() {
             ) : null
           }
         />
+        {/* Since 056 the database keeps a ledger of the files it has, so
+            a migration that changes only a function shows here too. Before
+            the ledger is applied and baselined, columns are all it can see. */}
         <Fact
           label="Database"
-          value={pending.length === 0 ? 'Up to date' : `${pending.length} migration${pending.length === 1 ? '' : 's'} to run`}
-          note={pending.length > 0 ? <Code>{pending.join(', ')}</Code> : null}
+          value={pending.length === 0 ? 'Up to date' : behindText(pending)}
+          note={
+            pending.length > 0 ? (
+              <>
+                The Migrate Database workflow applies it; by hand, run <Code>{pending.join(', ')}</Code> in the Supabase SQL
+                editor.
+              </>
+            ) : ledgerInUse() ? null : (
+              'Checked by columns only, until the migration ledger (056) is applied and baselined.'
+            )
+          }
+          tone={pending.length > 0 ? 'warn' : undefined}
         />
       </dl>
     </Panel>
