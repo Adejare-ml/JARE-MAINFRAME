@@ -940,6 +940,32 @@ async function runChecks() {
     }
   })
 
+  // 060: the learn function stores 'gemini' when Gemini found the videos and
+  // YouTube's oEmbed confirmed them; anything else is still refused.
+  await check('learning_topics takes a gemini video_source and still refuses an unknown one (060)', async () => {
+    const put = (key, videoSource) =>
+      client.query(
+        `insert into learning_topics (topic, topic_key, explanation, videos, explanation_source, video_source, model)
+         values ($1, $1, '{"title": "t"}', '{"source": "gemini", "items": []}', 'claude', $2, 'claude-haiku-5-5')`,
+        [key, videoSource],
+      )
+    try {
+      await asOwner(async () => {
+        await put('gemini probe', 'gemini')
+        eq((await one("select video_source from learning_topics where topic_key = 'gemini probe'")).video_source, 'gemini', 'video_source')
+        let refused = false
+        try {
+          await put('made up probe', 'a model that made it up')
+        } catch {
+          refused = true
+        }
+        assert(refused, 'an unknown video_source was accepted')
+      })
+    } finally {
+      await client.query('delete from learning_topics')
+    }
+  })
+
   await check('a second account cannot read or write the owner rows through RLS', async () => {
     const other = '22222222-2222-4222-8222-222222222222'
     await client.query('insert into auth.users (id, email) values ($1, $2)', [other, 'stranger@example.test'])

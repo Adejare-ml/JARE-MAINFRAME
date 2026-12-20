@@ -23,7 +23,7 @@ export const EXPLAIN_BUDGET_MS = 45_000
  */
 export async function explainTopic({ topic, providers, now = Date.now, budgetMs = EXPLAIN_BUDGET_MS }) {
   if (!providers?.length) {
-    return { ok: false, reason: 'No model is set up: add NVIDIA_API_KEY (or ANTHROPIC_API_KEY) to the function secrets.' }
+    return { ok: false, reason: 'No model is set up: add ANTHROPIC_API_KEY (or NVIDIA_API_KEY) to the function secrets.' }
   }
   const started = now()
   const user = buildLearnPrompt(topic)

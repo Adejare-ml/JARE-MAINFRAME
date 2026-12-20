@@ -63,6 +63,11 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           # Learn: real video picks. Optional; without it the page offers searches.
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+          # Learn, without a YouTube key: Gemini search finds the series and the
+          # function checks each link on YouTube. Optional. GEMINI_MODEL is an
+          # optional repository variable (or secret) to change the model.
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || secrets.GEMINI_MODEL }}
         run: |
           # Written to a file the runner deletes, so no value is on a command line or in the log.
           umask 077
@@ -71,6 +76,8 @@ jobs:
           [ -n "$ANTHROPIC_API_KEY" ] && echo "ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY" >> "$f"
           [ -n "$NVIDIA_API_KEY" ] && echo "NVIDIA_API_KEY=$NVIDIA_API_KEY" >> "$f"
           [ -n "$YOUTUBE_API_KEY" ] && echo "YOUTUBE_API_KEY=$YOUTUBE_API_KEY" >> "$f"
+          [ -n "$GEMINI_API_KEY" ] && echo "GEMINI_API_KEY=$GEMINI_API_KEY" >> "$f"
+          [ -n "$GEMINI_MODEL" ] && echo "GEMINI_MODEL=$GEMINI_MODEL" >> "$f"
           # The worker token the Ollama job sends: derived, not stored (scripts/lib/workerToken.mjs).
           [ -n "$SUPABASE_SERVICE_KEY" ] && echo "DIET_WORKER_TOKEN=$(node scripts/lib/workerToken.mjs)" >> "$f"
           if [ -s "$f" ]; then
