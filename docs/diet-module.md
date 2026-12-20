@@ -547,3 +547,24 @@ Found and fixed: hidden oil was counted twice when the dish is priced as served 
 3. Items only the second model listed (NVIDIA's "assorted meat" beside Claude's cow foot, ponmo and fish) were added on top. **Clash with the spec's merge rule**, which flags but still counts an item only one model saw: the first model that answered (Claude, then NVIDIA, then Ollama) now gives the list of items, the others refine the amounts of what they also saw, and an item only a later model saw is not counted but shown as a question ("NVIDIA also saw assorted meat (about 100 g, 180 kcal). Add it if it was missed."). An item only the first model saw is still flagged and counted. The result carries these as `extras`.
 
 On the eight photos, merged totals went from 726, 977, 1,110, 1,165, 1,383, 353, 1,253 and 1,350 kcal to 716, 755, 1,110, 1,145, 1,050, 353, 539 and 850, now in line with the models' own totals. Left as is: Egusi soup is priced at 230 kcal per 100 g (thick, with oil) where Claude reads a thinner soup, so an egusi bowl still comes out above both models; that is the seeded figure, to check against WAFCT. A meal opened later with "Check" does not show the questions, which only come with a fresh photo.
+
+## 13. A meal cannot be lost or logged twice (added Dec 2026)
+
+Since 054, diet-photo logs a photo meal and seals it on the server: the owner cannot edit or delete it. Until this change the photo flow treated any error on the way back as "nothing was logged" and deleted the photo, although the function might have finished. That left a sealed meal with no photo, and a retake logged a second one. Closing the sheet mid-read did the same, and a photo meal got its verdict only when Done was tapped.
+
+**Photo meals.**
+
+- diet-photo logs each meal under the client id `photo-<file name>`; the file name is a fresh UUID per upload. The id comes from `photoClientId` in `src/lib/diet/photoAttempt.js`, which the function and the app both import.
+- Every read ends in `settlePhoto` (`src/components/diet/api.js`). It looks the meal up by that id, in the folder owner's rows only, and checks it is a photo meal of this photo (`isAttemptMeal`), before anything is deleted:
+  - found: shown as logged, and the photo is kept;
+  - a definite "nothing logged" (no food, no model answered, a 4xx from the function): the photo is deleted, as before;
+  - no answer (a dropped connection, a 5xx, the 546 wall-clock limit): the photo is kept and the sheet offers "Check again".
+- Photos whose read is in flight are remembered on the phone (`localStorage`, key `jare.diet.photoReads`). They are settled when Diet or the Daily HQ card opens and when the app comes back to the front (`usePhotoRecovery`). A photo that logged nothing is deleted only after 10 minutes, when the function cannot still be running. Nothing is ever sent again from that list, so it is not an offline queue.
+- diet-photo writes the code verdict (`src/lib/diet/verdict.js`, against the day's other meals) in the same update that seals the meal. The coach is asked when the answer reaches the app, not on Done. A meal logged by a function deployed before this change gets its verdict from the app when it is found.
+- diet-photo answers a request for a photo already logged with that meal (`existing: true`), without calling a model.
+
+**Saved and typed meals.** `log_diet_meal` was already idempotent by client id: 048 has a unique index on `meal_logs (user_id, client_id)`, and the function inserts with `on conflict (user_id, client_id) do nothing`, then returns the first row with `inserted: false` (051 kept this). What was missing was a stable id: `logMeal` minted a new one on each call. Now the caller holds one id per attempt (`holdClientId` in `src/lib/diet/retry.js`: the same meal keeps its id, a changed meal gets a new one). `logMeal` retries a dropped connection twice with that id, after 1.5 s and 4 s, and the button or row says "Weak signal. Trying again, 2 of 3". A refusal from the database is never retried.
+
+**Checked.** Vitest: `tests/diet-photoAttempt.test.js`, `tests/diet-photoRecovery.test.js`, `tests/diet-retry.test.js`, `tests/diet-logMeal.test.js`. Deno: four new diet-photo tests. In headless Chromium with the DEV fixture, the function's answer was stubbed from inside the page. A connection dropped after logging showed the meal as logged and deleted nothing. A read with no answer kept the photo, and "Check again" found the meal once it existed. Closing with the X mid-read still asked the coach and settled the read. A read remembered from a killed app was settled on the next open, with a toast. A typed meal whose first try failed was retried once, with the same client id.
+
+**Not checked.** The real function against the live database. Meals already orphaned by the old error path (sealed, with a deleted or missing photo) are still in the live data; the owner cannot delete them.

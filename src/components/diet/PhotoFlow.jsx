@@ -310,7 +310,7 @@ export default function PhotoFlow({ file = null, meal = null, lib, todayLogs = [
       {stage === 'unsure' && (
         <div className="space-y-3" role="alert">
           <p className="flex items-start gap-2 text-body-sm text-foreground">
-            <StatusDot status="warn" />
+            <StatusDot status="warn" className="mt-1.5 shrink-0" />
             <span>
               The answer did not come back{error ? ` (${error})` : ''}, so it is not known yet whether the meal was logged. The photo is kept. If the reading finishes, the
               meal will be on Today; it cannot be logged twice. Do not take another photo of this plate.
