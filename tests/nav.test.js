@@ -20,7 +20,7 @@ describe('navigation', () => {
   // phone they are reached through More (and still through the Modules row
   // in Settings), with a sidebar slot on desktop.
   it('puts the secondary modules on the sidebar and in the Modules list, never the bottom bar', () => {
-    for (const path of ['/projects', '/repairs']) {
+    for (const path of ['/projects', '/repairs', '/learn']) {
       expect(sidebarItems().map((i) => i.path)).toContain(path)
       expect(secondaryItems().map((i) => i.path)).toContain(path)
       expect(bottomNavItems().map((i) => i.path)).not.toContain(path)
@@ -48,9 +48,9 @@ describe('navigation', () => {
     expect(bottomNavItems().map((i) => i.path)).toEqual(['/', '/budget', '/transactions', '/goals'])
   })
 
-  it('More lists Diet first, then Debts, Projects, Repairs, Settings', () => {
-    expect(moreItems().map((i) => i.path)).toEqual(['/diet', '/debts', '/projects', '/repairs', '/settings'])
-    expect(moreItems().map((i) => i.label)).toEqual(['Diet', 'Debts', 'Projects', 'Repairs', 'Settings'])
+  it('More lists Diet first, then Learn, Debts, Projects, Repairs, Settings', () => {
+    expect(moreItems().map((i) => i.path)).toEqual(['/diet', '/learn', '/debts', '/projects', '/repairs', '/settings'])
+    expect(moreItems().map((i) => i.label)).toEqual(['Diet', 'Learn', 'Debts', 'Projects', 'Repairs', 'Settings'])
   })
 
   it('More never lists a hidden route', () => {
@@ -65,8 +65,8 @@ describe('navigation', () => {
     expect(new Set(onPhone)).toEqual(new Set(sidebarItems().map((i) => i.path)))
   })
 
-  it('isInMore is true for the five More routes and false for the four bar routes', () => {
-    for (const path of ['/diet', '/debts', '/projects', '/repairs', '/settings']) expect(isInMore(path), path).toBe(true)
+  it('isInMore is true for the six More routes and false for the four bar routes', () => {
+    for (const path of ['/diet', '/learn', '/debts', '/projects', '/repairs', '/settings']) expect(isInMore(path), path).toBe(true)
     for (const path of ['/', '/budget', '/transactions', '/goals']) expect(isInMore(path), path).toBe(false)
     // Hidden routes resolve, but belong to no slot.
     expect(isInMore('/ask')).toBe(false)

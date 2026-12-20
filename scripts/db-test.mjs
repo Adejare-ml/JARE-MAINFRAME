@@ -891,6 +891,55 @@ async function runChecks() {
     }
   })
 
+  // The learn function writes with the owner's own token and upserts on
+  // (user_id, topic_key), so asking again refreshes one row.
+  await check('learning_topics keeps one row per topic for the owner and none for a stranger (059)', async () => {
+    const put = (topic, key, source = 'nvidia') =>
+      client.query(
+        `insert into learning_topics (topic, topic_key, explanation, videos, explanation_source, video_source, model)
+         values ($1, $2, '{"title": "t"}', '{"source": "search", "items": []}', $3, 'search', 'm')
+         on conflict (user_id, topic_key) do update
+           set topic = excluded.topic, explanation = excluded.explanation, videos = excluded.videos,
+               explanation_source = excluded.explanation_source, video_source = excluded.video_source,
+               model = excluded.model, created_at = now()
+         returning user_id`,
+        [topic, key, source],
+      )
+    await asOwner(async () => {
+      eq((await put('KV cache', 'kv cache')).rows[0].user_id, OWNER, 'user_id from auth.uid()')
+      await put('kv  cache', 'kv cache', 'claude')
+      const rows = await q("select topic, explanation_source from learning_topics where topic_key = 'kv cache'")
+      eq(rows.length, 1, 'rows for one topic')
+      eq(rows[0].explanation_source, 'claude', 'the second answer replaced the first')
+      let refused = false
+      try {
+        await put('x', 'x')
+      } catch {
+        refused = true
+      }
+      assert(refused, 'a one-character topic was accepted')
+    })
+    const other = '44444444-4444-4444-8444-444444444444'
+    await client.query('insert into auth.users (id, email) values ($1, $2)', [other, 'learn-stranger@example.test'])
+    await client.query('set role authenticated')
+    await client.query("select set_config('request.jwt.claims', $1, false)", [JSON.stringify({ sub: other, role: 'authenticated' })])
+    try {
+      eq((await one('select count(*)::int as n from learning_topics')).n, 0, 'learning_topics rows visible to a stranger')
+      let blocked = false
+      try {
+        await client.query("insert into learning_topics (user_id, topic, topic_key, explanation, explanation_source, video_source) values ($1, 'kv cache', 'kv cache', '{}', 'nvidia', 'search')", [OWNER])
+      } catch {
+        blocked = true
+      }
+      assert(blocked, "a stranger wrote a row as the owner")
+    } finally {
+      await client.query('reset role')
+      await client.query("select set_config('request.jwt.claims', $1, false)", [CLAIMS])
+      await client.query('delete from learning_topics')
+      await client.query('delete from auth.users where id = $1', [other])
+    }
+  })
+
   await check('a second account cannot read or write the owner rows through RLS', async () => {
     const other = '22222222-2222-4222-8222-222222222222'
     await client.query('insert into auth.users (id, email) values ($1, $2)', [other, 'stranger@example.test'])
