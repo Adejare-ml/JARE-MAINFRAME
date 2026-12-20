@@ -27,7 +27,11 @@
 // already enforces.
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import { buildNlQueryPrompt, NL_QUERY_SYSTEM_PROMPT } from '../../../src/lib/nlQueryPrompt.js'
-import { runQuery } from '../../../src/lib/nlQuery.js'
+import { runQuery, askContext } from '../../../src/lib/nlQuery.js'
+// The window every money figure reads (the month and the 14 days before
+// it): the same span Daily HQ and Budget read, so Ask pairs the same
+// refunds and own-wallet moves. Imported from src/lib like the rest.
+import { positionFrom } from '../../../src/lib/position.js'
 // Fixed in the Diet module, Phase 2: this read '../../../src/lib/sync/normalize.js',
 // which #180 moved to src/lib/normalize.js, so the function could not deploy.
 import { extractJsonObject } from '../../../src/lib/normalize.js'
@@ -101,11 +105,9 @@ async function callOllama(userPrompt) {
   }
 }
 
-/** First of the current month in Lagos (UTC+1, no DST), as YYYY-MM-DD.
- *  Between midnight and 01:00 Lagos on the 1st, UTC is still last month. */
-function startOfMonthISO() {
-  const lagos = new Date(Date.now() + 60 * 60 * 1000)
-  return new Date(Date.UTC(lagos.getUTCFullYear(), lagos.getUTCMonth(), 1)).toISOString().slice(0, 10)
+/** Today in Lagos (UTC+1, no DST), as YYYY-MM-DD: the date the pages call today. */
+function todayLagos() {
+  return new Date(Date.now() + 60 * 60 * 1000).toISOString().slice(0, 10)
 }
 
 Deno.serve(async (req) => {
@@ -157,16 +159,19 @@ Deno.serve(async (req) => {
     return json({ ok: false, reason: 'this service answers its owner only' }, 403)
   }
 
-  const monthStart = startOfMonthISO()
+  const today = todayLagos()
 
   // RLS scopes every one of these to the caller alone -- nothing here adds
   // its own `.eq('user_id', ...)` filter. `debts` matches Daily HQ's own
-  // `.eq('settled', false)` precedent: debtTotals only ever wants open debts.
-  const [walletsRes, transactionsRes, goalsRes, debtsRes] = await Promise.all([
+  // `.eq('settled', false)` precedent. Linked repayments and the budget
+  // target are read as Daily HQ reads them; both are optional.
+  const [walletsRes, transactionsRes, goalsRes, debtsRes, linkedRes, settingsRes] = await Promise.all([
     supabase.from('wallets').select('*'),
-    supabase.from('transactions').select('*').gte('transaction_date', monthStart),
+    supabase.from('transactions').select('*').gte('transaction_date', positionFrom(today)),
     supabase.from('goals').select('*'),
     supabase.from('debts').select('*').eq('settled', false),
+    supabase.from('transactions').select('id, debt_id, type, amount, voided').not('debt_id', 'is', null),
+    supabase.from('user_settings').select('key, value').eq('key', 'monthly_budget_target'),
   ])
 
   const firstError = walletsRes.error || transactionsRes.error || goalsRes.error || debtsRes.error
@@ -174,24 +179,24 @@ Deno.serve(async (req) => {
     return json({ ok: false, reason: `could not load data: ${firstError.message}` }, 500)
   }
 
-  const wallets = walletsRes.data || []
-  const activeWallets = wallets.filter((w) => w.is_active !== false)
-  const liquidWalletIds = new Set(
-    activeWallets.filter((w) => ['bank', 'mobile', 'cash'].includes(w.type)).map((w) => w.id),
-  )
-  // goalProgress already skips voided rows itself, but summarizeMonth does
-  // not -- filtering once here, same as every page's own recentRows, keeps
-  // both context fields consistent with what's on screen.
-  const monthTransactions = (transactionsRes.data || []).filter((t) => !t.voided)
+  // Unset or unreadable: undefined, which askContext reads as the app's
+  // default target, as the pages do.
+  const targetRow = settingsRes.error ? null : (settingsRes.data || [])[0]
+  const parsedTarget = targetRow ? parseFloat(targetRow.value) : NaN
+  const budgetTarget = Number.isFinite(parsedTarget) && parsedTarget >= 0 ? parsedTarget : undefined
 
-  const context = {
-    monthTransactions,
-    liquidWalletIds,
+  // The same context builder the parity test feeds the fixture through
+  // (tests/moneyTruth.parity.test.js): every liquid wallet active or not,
+  // voided rows out, refunds netted, linked repayments counted.
+  const context = askContext({
+    wallets: walletsRes.data || [],
+    transactions: transactionsRes.data || [],
     goals: goalsRes.data || [],
-    goalTransactions: monthTransactions,
-    wallets,
     debts: debtsRes.data || [],
-  }
+    linkedRows: linkedRes.error ? [] : linkedRes.data || [],
+    budgetTarget,
+    today,
+  })
 
   let modelContent
   try {

@@ -11,7 +11,7 @@
  * they exist (src/lib/schema.js).
  */
 import { hasColumn } from './schema.js'
-import { excludeVoided, excludeDrafts, startOfMonth, startOfWeek } from './queries.js'
+import { excludeVoided, savingGoalsQuery } from './queries.js'
 import { addDays } from './dayMath.js'
 import { LOOKBACK_DAYS, SNAPSHOT_LOOKBACK_DAYS, EXPECTED_INCOME_KEY, parseExpectedIncome, serializeExpectedIncome } from './forecast.js'
 
@@ -84,11 +84,6 @@ async function soft(what, run, empty) {
  * @returns {Promise<{transactions, linkedRows, snapshots, debts, goals, expectedIncome, truncated: boolean, coveredFrom: string|null}>}
  */
 export async function loadForecastInputs(client, { today }) {
-  const noon = new Date(`${today}T12:00:00`)
-  const month = startOfMonth(noon)
-  const week = startOfWeek(noon)
-  const goalsFrom = week < month ? week : month
-
   const [ledger, snapshots, debts, linkedRows, goals, setting] = await Promise.all([
     readTransactions(client, today),
     hasColumn('wallet_snapshots.total_balance')
@@ -115,21 +110,7 @@ export async function loadForecastInputs(client, { today }) {
           [],
         )
       : [],
-    hasColumn('goals.metric')
-      ? soft(
-          'goals',
-          () =>
-            excludeDrafts(
-              client
-                .from('goals')
-                .select('*')
-                .eq('metric', 'save_at_least')
-                .in('period', ['daily', 'weekly', 'monthly'])
-                .gte('target_date', goalsFrom),
-            ),
-          [],
-        )
-      : [],
+    hasColumn('goals.metric') ? soft('goals', () => savingGoalsQuery(client, today), []) : [],
     soft('expected income', () => client.from('user_settings').select('key, value').eq('key', EXPECTED_INCOME_KEY).maybeSingle(), null),
   ])
 

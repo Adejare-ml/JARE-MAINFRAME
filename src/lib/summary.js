@@ -3,6 +3,7 @@
 // -- including planning.js -- unloadable outside the bundler. CI did not catch
 // it because `node --check` parses syntax without resolving imports.
 import { ALL_CATEGORIES } from './constants.js'
+import { isYmd, diffDays } from './dayMath.js'
 
 /**
  * Month money math, shared by Budget and Daily HQ.
@@ -44,20 +45,152 @@ export const TRANSFER_CATEGORIES = [
   'Transfer In',
 ]
 
+/** Wallet types whose balance is spending money. */
+export const LIQUID_TYPES = ['bank', 'mobile', 'cash']
+
+/** Liquid wallets money is paid into: a credit on one of these can be income. */
+export const INCOME_WALLET_TYPES = ['bank', 'mobile']
+
+/** Transfer categories that mean money went into savings or investments. */
+export const OWN_SAVING_CATEGORIES = ['Savings Transfer', 'Savings', 'Investment']
+
+const TRANSFER = new Set(TRANSFER_CATEGORIES)
+
+/** Not voided, a positive amount, a direction, a real date (forecast spec D3). */
+export function isValidRow(t) {
+  if (!t || typeof t !== 'object' || t.voided) return false
+  if (t.type !== 'debit' && t.type !== 'credit') return false
+  const amount = Number(t.amount)
+  return Number.isFinite(amount) && amount > 0 && isYmd(t.transaction_date)
+}
+
+function compareIds(a, b) {
+  if (typeof a === 'number' && typeof b === 'number') return a - b
+  const x = String(a ?? '')
+  const y = String(b ?? '')
+  return x < y ? -1 : x > y ? 1 : 0
+}
+
+function byDateThenId(a, b) {
+  if (a.transaction_date !== b.transaction_date) return a.transaction_date < b.transaction_date ? -1 : 1
+  return compareIds(a.id, b.id)
+}
+
+const kobo = (t) => Math.round(Number(t.amount) * 100)
+
+/**
+ * Own-wallet moves: a debit on one wallet and a credit of the same amount on
+ * another, a day apart at most. Either leg may have been filed as
+ * `Uncategorized` (the ingest function does that to a transfer whose
+ * counterparty is not the owner), but not both: two uncategorised rows of
+ * the same amount are a coincidence.
+ *
+ * Pairing decides an own-wallet move, not the category: the Routine files a
+ * salary and every other credit as `Cash Received`, so a Cash Received row
+ * with no partner is money arriving, and one with a partner is money moving.
+ * The forecast (src/lib/forecast.js prepareRows), the month totals below and
+ * the refund matcher (src/lib/refunds.js) all ask this one function.
+ *
+ * @param {object[]} rows - any rows; invalid ones are ignored
+ * @param {Iterable<string>|null} [liquidIds] - at least one leg must be on one
+ *   of these wallets; null accepts any wallet
+ * @returns {Map<object, object>} each paired row to its partner (the caller's own objects)
+ */
+export function pairOwnMoves(rows, liquidIds = null) {
+  const liquid = liquidIds ? new Set(liquidIds) : null
+  const candidates = (rows || []).filter(
+    (t) => isValidRow(t) && t.wallet_id && (TRANSFER.has(t.category) || t.category === 'Uncategorized'),
+  )
+  const debits = candidates.filter((t) => t.type === 'debit').sort(byDateThenId)
+  const creditsByAmount = new Map()
+  for (const credit of candidates.filter((t) => t.type === 'credit').sort(byDateThenId)) {
+    const key = kobo(credit)
+    if (!creditsByAmount.has(key)) creditsByAmount.set(key, [])
+    creditsByAmount.get(key).push(credit)
+  }
+
+  const partner = new Map()
+  for (const debit of debits) {
+    let best = null
+    // Credits are in (date, id) order, so the first that fits is the earliest
+    // with the lowest id; a same-day one, when there is one, wins over it.
+    for (const credit of creditsByAmount.get(kobo(debit)) || []) {
+      if (partner.has(credit)) continue
+      if (credit.wallet_id === debit.wallet_id) continue
+      if (Math.abs(diffDays(debit.transaction_date, credit.transaction_date)) > 1) continue
+      if (!TRANSFER.has(debit.category) && !TRANSFER.has(credit.category)) continue
+      if (liquid && !liquid.has(debit.wallet_id) && !liquid.has(credit.wallet_id)) continue
+      if (credit.transaction_date === debit.transaction_date) {
+        best = credit
+        break
+      }
+      if (!best) best = credit
+    }
+    if (best) {
+      partner.set(debit, best)
+      partner.set(best, debit)
+    }
+  }
+  return partner
+}
+
+/**
+ * The wallet sets every money figure is read through.
+ *
+ * `liquidWalletIds` is every wallet of a liquid type, active or not: a
+ * deactivated wallet keeps its history, and dropping it from the counted set
+ * erased every past month's spending from it. Balances use active wallets
+ * only. `incomeWalletIds` are the bank and mobile ones among them, where an
+ * unpaired Cash Received credit is income; `cashWalletIds` the cash ones,
+ * where it is the evening cash check finding more than was recorded.
+ *
+ * @param {object[]} wallets
+ * @returns {{liquidWalletIds: Set<string>, incomeWalletIds: Set<string>, cashWalletIds: Set<string>}}
+ */
+export function walletSets(wallets) {
+  const liquidWalletIds = new Set()
+  const incomeWalletIds = new Set()
+  const cashWalletIds = new Set()
+  for (const w of wallets || []) {
+    if (!w || w.id == null) continue
+    if (LIQUID_TYPES.includes(w.type)) liquidWalletIds.add(w.id)
+    if (INCOME_WALLET_TYPES.includes(w.type)) incomeWalletIds.add(w.id)
+    if (w.type === 'cash') cashWalletIds.add(w.id)
+  }
+  return { liquidWalletIds, incomeWalletIds, cashWalletIds }
+}
+
 /**
  * Summarise a month of transactions.
+ *
+ * Two readings, chosen by the third argument:
+ *
+ * - Without `incomeWalletIds` (the reading before 057): every transfer
+ *   category is a transfer, so a salary the Routine filed as `Cash Received`
+ *   is not income.
+ * - With it (every surface since "one money truth"): rows are first paired
+ *   into own-wallet moves (pairOwnMoves). A paired row is a move, whatever
+ *   its category, its debit leg counted once into `movedAside`. An unpaired
+ *   `Cash Received` credit on a bank or mobile wallet is income. Every other
+ *   transfer category is a transfer, as before.
  *
  * @param {Array<{type: string, amount: number|string, category?: string, wallet_id?: string}>} transactions
  *   rows already scoped to the month (TRANSACTION_SUMMARY_COLUMNS shape)
  * @param {Set<string>} liquidWalletIds - wallets counted toward income/spending;
  *   rows with no wallet_id are treated as liquid (legacy manual rows)
+ * @param {{incomeWalletIds?: Set<string>|null, ownMoves?: Map<object, object>|Set<object>|null}} [options] -
+ *   `ownMoves` is the pairing worked out over a wider span (countableRows),
+ *   so a move across the month boundary is still a move; without it the
+ *   pairing is worked out over `transactions`
  * @returns {{income: number, spent: number, movedAside: number, byCategory: Array<{category: string, total: number}>}}
  */
-export function summarizeMonth(transactions, liquidWalletIds) {
+export function summarizeMonth(transactions, liquidWalletIds, { incomeWalletIds = null, ownMoves = null } = {}) {
   let income = 0
   let spent = 0
   let movedAside = 0
   const byCategory = new Map()
+  const shared = Boolean(incomeWalletIds || ownMoves)
+  const paired = shared ? ownMoves || pairOwnMoves(transactions, liquidWalletIds) : null
 
   for (const t of transactions || []) {
     // Belt and braces: the queries filter voided rows too, but a totals
@@ -68,6 +201,24 @@ export function summarizeMonth(transactions, liquidWalletIds) {
     const amount = Number(t.amount) || 0
     if (amount <= 0) continue
     if (t.wallet_id && liquidWalletIds && !liquidWalletIds.has(t.wallet_id)) continue
+
+    if (paired && paired.has(t)) {
+      // An own-wallet move, whatever either leg was filed as.
+      if (t.type === 'debit') movedAside += amount
+      continue
+    }
+
+    if (
+      shared &&
+      t.type === 'credit' &&
+      t.category === 'Cash Received' &&
+      t.wallet_id &&
+      incomeWalletIds?.has(t.wallet_id)
+    ) {
+      // Unpaired: the Routine's category for a salary and every other credit.
+      income += amount
+      continue
+    }
 
     if (TRANSFER_CATEGORIES.includes(t.category)) {
       // Count each transfer once. A cash withdrawal is a debit leg
@@ -151,15 +302,16 @@ export function breakdownRows(byCategory, budgetByCategory = {}) {
  *   does no date math -- summarizeMonth's own "caller scopes the rows"
  *   convention, so this stays decoupled from how "a month" gets bucketed)
  * @param {Set<string>} liquidWalletIds
+ * @param {object} [options] - passed to summarizeMonth
  * @returns {Array<{category: string, average: number}>}
  */
-export function categoryAverages(monthsOfTransactions, liquidWalletIds) {
+export function categoryAverages(monthsOfTransactions, liquidWalletIds, options = {}) {
   const months = Array.isArray(monthsOfTransactions) ? monthsOfTransactions : []
   if (months.length === 0) return []
 
   const totals = new Map()
   for (const monthRows of months) {
-    const { byCategory } = summarizeMonth(monthRows, liquidWalletIds)
+    const { byCategory } = summarizeMonth(monthRows, liquidWalletIds, options)
     for (const { category, total } of byCategory) {
       totals.set(category, (totals.get(category) || 0) + total)
     }

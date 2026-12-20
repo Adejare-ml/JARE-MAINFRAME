@@ -11,8 +11,12 @@ import { BudgetSkeleton } from '../components/ui/PageSkeleton'
 import { openQuickLog } from '../components/ui/QuickLog'
 import { timeAgo, formatDate } from '../lib/formatters'
 import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh'
-import { summarizeMonth, runway, safeToSpend, budgetPace, categoryAverages } from '../lib/summary'
-import { excludeRefunded } from '../lib/refunds'
+import { runway, budgetPace, categoryAverages, walletSets } from '../lib/summary'
+import { monthPosition, countableRows, netPosition, positionFrom, DEFAULT_BUDGET_TARGET } from '../lib/position'
+import { legacyFigures, changedFigures } from '../lib/moneyNote'
+import SafeToSpendWorking from '../components/money/SafeToSpendWorking'
+import MoneyChangeNote from '../components/money/MoneyChangeNote'
+import { hasColumn } from '../lib/schema'
 import { buildMonthRecap } from '../lib/monthRecap'
 import Icon from '../components/ui/Icon'
 import PageHeader from '../components/ui/PageHeader'
@@ -29,8 +33,9 @@ import CategoryMark from '../components/ui/CategoryMark'
 import Provenance from '../components/ui/Provenance'
 import {
   transactionListColumns,
-  transactionSummaryColumns,
   transactionRecurrenceColumns,
+  savingGoalsQuery,
+  toDateOnly,
   startOfMonth,
   endOfMonth,
   shiftMonth,
@@ -76,7 +81,14 @@ export default function Budget() {
   const [averageWindowTransactions, setAverageWindowTransactions] = useState([])
   // Same default and same key as Daily HQ reads -- one budget target, read the
   // same way in both places, or the two pages would disagree about it.
-  const [budgetTarget, setBudgetTarget] = useState(85000)
+  const [budgetTarget, setBudgetTarget] = useState(DEFAULT_BUDGET_TARGET)
+  // What safe to spend subtracts, and what net position adds and takes
+  // away: the same goals Daily HQ reads, the open debts and the ledger rows
+  // linked to them. All additive.
+  const [savingGoals, setSavingGoals] = useState([])
+  const [debts, setDebts] = useState([])
+  const [linkedRows, setLinkedRows] = useState([])
+  const [workingOpen, setWorkingOpen] = useState(false)
   const [loading, setLoading] = useState(true)
   const [pageError, setPageError] = useState(null)
   // Which month the page shows: `?month=YYYY-MM`, or this one. Balances,
@@ -92,20 +104,23 @@ export default function Budget() {
       const monthDate = new Date(viewMonthStart + 'T00:00:00')
       const monthEnd = endOfMonth(monthDate)
       const averageWindowStart = startOfMonth(shiftMonth(monthDate, -AVERAGE_MONTHS))
+      const today = toDateOnly(new Date())
 
-      const [walletsRes, monthRes, recentRes, settingsRes, netWorthRes, categoryBudgetsRes, averageWindowRes] = await Promise.all([
+      const [walletsRes, monthRes, recentRes, settingsRes, netWorthRes, categoryBudgetsRes, averageWindowRes, savingRes, debtsRes, linkedRes] = await Promise.all([
         supabase.from('wallets').select('*').order('name'),
         // Totals are keyed on transaction_date -- the date the bank says the
         // money moved -- not created_at, which is when the sync happened. A
         // backfill inserts last month's transactions today, and keying on
         // created_at counted every one of them against this month.
         // Recurrence columns (payee and narration too): a refund is paired
-        // with its charge by payee, see src/lib/refunds.js.
+        // with its charge by payee, see src/lib/refunds.js. From 14 days
+        // before the month, the span Daily HQ reads too (positionFrom), so a
+        // refund of last month's charge is paired the same way on both.
         excludeVoided(
           supabase
             .from('transactions')
             .select(transactionRecurrenceColumns())
-            .gte('transaction_date', viewMonthStart)
+            .gte('transaction_date', positionFrom(viewMonthStart))
             .lte('transaction_date', monthEnd),
         ),
         excludeVoided(
@@ -136,10 +151,15 @@ export default function Budget() {
         excludeVoided(
           supabase
             .from('transactions')
-            .select(transactionSummaryColumns())
+            .select(transactionRecurrenceColumns())
             .gte('transaction_date', averageWindowStart)
             .lt('transaction_date', viewMonthStart),
         ),
+        hasColumn('goals.metric') ? savingGoalsQuery(supabase, today) : Promise.resolve({ data: [], error: null }),
+        supabase.from('debts').select('*').eq('settled', false),
+        hasColumn('transactions.debt_id')
+          ? supabase.from('transactions').select('id, debt_id, type, amount, voided').not('debt_id', 'is', null)
+          : Promise.resolve({ data: [], error: null }),
       ])
 
       if (walletsRes.error) throw walletsRes.error
@@ -152,6 +172,9 @@ export default function Budget() {
       setNetWorthHistory(netWorthRes.error ? [] : netWorthRes.data || [])
       setCategoryBudgets(categoryBudgetsRes.error ? [] : categoryBudgetsRes.data || [])
       setAverageWindowTransactions(averageWindowRes.error ? [] : averageWindowRes.data || [])
+      setSavingGoals(savingRes.error ? [] : savingRes.data || [])
+      setDebts(debtsRes.error ? [] : debtsRes.data || [])
+      setLinkedRows(linkedRes.error ? [] : linkedRes.data || [])
 
       // Additive, like Daily HQ's own read of the same key: a missing table or
       // an unset target leaves the default rather than failing the page.
@@ -219,15 +242,27 @@ export default function Budget() {
 
   // ── Layered Net Worth Calculations ──
   const activeWallets = wallets.filter(w => w.is_active !== false)
-  const liquidWallets = activeWallets.filter(w => ['bank', 'mobile', 'cash'].includes(w.type))
   const savingsWallets = activeWallets.filter(w => w.type === 'savings')
   const investmentWallets = activeWallets.filter(w => w.type === 'investment')
 
-  const liquidBalance = liquidWallets.reduce((sum, w) => sum + (Number(w.balance) || 0), 0)
-  const savingsBalance = savingsWallets.reduce((sum, w) => sum + (Number(w.balance) || 0), 0)
-  const investmentBalance = investmentWallets.reduce((sum, w) => sum + (Number(w.balance) || 0), 0)
-  const totalNetWorth = liquidBalance + savingsBalance + investmentBalance
-  
+  // The month's figures and safe to spend, worked out once for every surface
+  // (src/lib/position.js): Daily HQ and Ask call the same function, so this
+  // safe to spend now subtracts the savings goals Daily HQ's always did.
+  const todayDate = toDateOnly(new Date())
+  const position = monthPosition({
+    wallets,
+    rows: monthTransactions,
+    goals: savingGoals,
+    budgetTarget,
+    today: todayDate,
+    month: viewMonthStart,
+  })
+  const { liquidBalance, savingsBalance, investmentBalance } = position
+  const totalNetWorth = position.netWorth
+  // Net worth less what I owe, plus what I am owed and what is paid into an
+  // ajo round (savings still owned). Debts are now, so the current month only.
+  const net = netPosition({ netWorth: totalNetWorth, debts, linkedRows })
+  const hasDebts = net.iOwe > 0 || net.owedToMe > 0 || net.inCycles > 0
   let latestLastUpdated = null
   wallets.forEach(w => {
     if (!latestLastUpdated || new Date(w.updated_at) > new Date(latestLastUpdated)) {
@@ -235,21 +270,16 @@ export default function Budget() {
     }
   })
 
-  // This Month summary — scoped to the month by the query, with transfer
-  // categories (Savings Transfer, Cash Withdrawal, Cash Received) excluded
-  // from income/spent and reported as movedAside. Excluding by wallet alone
-  // was not enough: a GTBank→PiggyVest transfer writes its debit leg on the
-  // liquid side, so saving money read as spending it, and ATM cash counted
-  // twice. The math lives in src/lib/summary.js with tests.
   // Every liquid wallet, active or not (see DailyHQ): deactivating a wallet
   // must not erase its past months from these totals.
-  const liquidWalletIds = new Set(
-    wallets.filter(w => ['bank', 'mobile', 'cash'].includes(w.type)).map(w => w.id),
-  )
-  // A refunded charge and its refund are left out of both sides: neither
-  // was spending, neither was income.
-  const { rows: nettedTransactions, netted: refundsNetted } = excludeRefunded(monthTransactions)
-  const monthSummary = summarizeMonth(nettedTransactions, liquidWalletIds)
+  const sets = walletSets(wallets)
+  const liquidWalletIds = sets.liquidWalletIds
+  const monthSummary = position
+  const refundsNetted = position.refundsNetted
+  // The prior months read the same way: refunds netted, moves paired, a
+  // salary filed as Cash Received counted as income.
+  const history = countableRows(averageWindowTransactions, sets)
+  const historyOptions = { incomeWalletIds: sets.incomeWalletIds, ownMoves: history.ownMoves }
 
   // category -> target, and category -> historical average, both optional
   // lookups CategoryBreakdown defaults to {} for when 024 has not run or
@@ -258,7 +288,7 @@ export default function Budget() {
     categoryBudgets.map((b) => [b.category, Number(b.target_amount) || 0]),
   )
   const averageByCategory = Object.fromEntries(
-    categoryAverages(bucketByMonth(averageWindowTransactions), liquidWalletIds)
+    categoryAverages(bucketByMonth(history.rows), liquidWalletIds, historyOptions)
       .map((a) => [a.category, a.average]),
   )
 
@@ -266,13 +296,13 @@ export default function Budget() {
   // the current month it appears for the first week only and describes
   // last month, which has just closed; a past month describes itself.
   const monthBuckets = new Map(
-    bucketByMonth(averageWindowTransactions).map((rows) => [rows[0].transaction_date.slice(0, 7), rows]),
+    bucketByMonth(history.rows).map((rows) => [rows[0].transaction_date.slice(0, 7), rows]),
   )
   const monthKey = (d) => startOfMonth(d).slice(0, 7)
   const viewDate = new Date(viewMonthStart + 'T00:00:00')
   const recapMonthDate = isCurrent ? shiftMonth(viewDate, -1) : viewDate
   const showRecap = !isCurrent || new Date().getDate() <= 7
-  const recapRows = isCurrent ? monthBuckets.get(monthKey(recapMonthDate)) || [] : nettedTransactions
+  const recapRows = isCurrent ? monthBuckets.get(monthKey(recapMonthDate)) || [] : position.rows
   const recapSentences = showRecap
     ? buildMonthRecap({
         thisMonth: recapRows,
@@ -280,6 +310,9 @@ export default function Budget() {
         liquidWalletIds,
         budgetByCategory,
         refundsNetted: isCurrent ? 0 : refundsNetted,
+        // The viewed month's rows were paired by monthPosition, the history
+        // by countableRows above; each carries its own pairing.
+        summaryOptions: isCurrent ? historyOptions : position.summaryOptions,
         label: recapMonthDate.toLocaleDateString('en-NG', { month: 'long', year: 'numeric' }),
       })
     : []
@@ -288,12 +321,13 @@ export default function Budget() {
   const thisMonthSpent = monthSummary.spent
   const thisMonthRemaining = liquidBalance
   const monthRunway = runway(liquidBalance, thisMonthSpent, new Date().getDate())
-  // Budget-vs-balance only -- unlike Daily HQ's version, this page fetches no
-  // goals, so it cannot net out what is still owed toward one. Deliberate:
-  // Daily HQ is the goals-aware daily decision surface; this is the monthly
-  // overview, and a second goals fetch here would be paying for a figure this
-  // page does not otherwise need.
-  const safeToSpendThisMonth = safeToSpend({ liquidBalance, spent: thisMonthSpent, budgetTarget })
+  const safeToSpendThisMonth = position.safeToSpend
+  const moneyChanges = isCurrent
+    ? changedFigures(
+        legacyFigures({ wallets, rows: monthTransactions, goals: savingGoals, budgetTarget, today: todayDate, page: 'budget' }),
+        position,
+      )
+    : []
 
   const today = new Date()
   const daysInMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate()
@@ -337,8 +371,25 @@ export default function Budget() {
 
       {/* Net worth: the page's one display figure, the trend under it and
           the three layers it is made of. */}
+      {isCurrent && <MoneyChangeNote page="budget" changes={moneyChanges} />}
+
       <Panel label="Total net worth">
         <Readout size="display" value={totalNetWorth} tone={totalNetWorth < 0 ? 'danger' : 'default'} />
+        {hasDebts && (
+          <div className="mt-2 space-y-1">
+            <Readout label="Net position" value={net.netPosition} whole tone={net.netPosition < 0 ? 'danger' : 'default'} />
+            <p className="text-body-sm text-muted">
+              Less <Money amount={net.iOwe} kobo={false} tone="muted" /> you owe, plus{' '}
+              <Money amount={net.owedToMe} kobo={false} tone="muted" /> owed to you
+              {net.inCycles > 0 && (
+                <>
+                  {' '}and <Money amount={net.inCycles} kobo={false} tone="muted" /> paid into ajo
+                </>
+              )}
+              .
+            </p>
+          </div>
+        )}
         <div className="mt-3">
           <NetWorthSparkline snapshots={netWorthHistory} />
         </div>
@@ -400,11 +451,35 @@ export default function Budget() {
 
         {isCurrent && (
           <div className="mb-3 pb-3 border-b border-border">
-            <Readout
-              label="Safe to spend"
-              value={safeToSpendThisMonth}
-              tone={safeToSpendThisMonth < 0 ? 'danger' : 'default'}
-            />
+            <div
+              role="button"
+              tabIndex={0}
+              aria-haspopup="dialog"
+              aria-label="Show how safe to spend is worked out"
+              onClick={() => setWorkingOpen(true)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  setWorkingOpen(true)
+                }
+              }}
+              className="press-surface -mx-2 px-2 py-1 rounded-control cursor-pointer"
+            >
+              <Readout
+                label="Safe to spend"
+                value={safeToSpendThisMonth}
+                tone={safeToSpendThisMonth < 0 ? 'danger' : 'default'}
+                sub={
+                  <span className="inline-flex items-center gap-1">
+                    <span>
+                      After <Money amount={position.committedGoals} kobo={false} tone="muted" /> still owed to goals.
+                    </span>
+                    <Icon name="chevR" size={16} className="text-muted shrink-0" />
+                  </span>
+                }
+              />
+            </div>
+            <SafeToSpendWorking isOpen={workingOpen} onClose={() => setWorkingOpen(false)} position={position} />
             {percentOfBudget != null && (
               <div className="mt-2 space-y-1.5">
                 <ProgressBar

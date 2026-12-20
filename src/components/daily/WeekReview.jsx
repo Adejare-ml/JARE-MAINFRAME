@@ -46,6 +46,8 @@ export default function WeekReview({
   thisWeekTransactions,
   lastWeekTransactions,
   liquidWalletIds,
+  summaryOptions = {},
+  thisWeekRaw,
   weeklyGoals,
   lastWeekGoals,
   dailyTasks,
@@ -53,8 +55,10 @@ export default function WeekReview({
   isLastWeekGoalDone,
   today,
 }) {
-  const comparison = compareWeeks(thisWeekTransactions, lastWeekTransactions, liquidWalletIds)
-  const days = spendByWeekday(thisWeekTransactions, liquidWalletIds, weekStart, today)
+  // Countable rows and the shared reading (src/lib/position.js): refunds
+  // netted, own-wallet moves paired, a Cash Received salary counted as in.
+  const comparison = compareWeeks(thisWeekTransactions, lastWeekTransactions, liquidWalletIds, summaryOptions)
+  const days = spendByWeekday(thisWeekTransactions, liquidWalletIds, weekStart, today, summaryOptions)
   // A weekly goal is judged on its whole week, not on its Monday: isDone
   // filters transactions to the task's own target_date, which for a weekly
   // row is the week's first day, so a spending cap with nothing spent on
@@ -113,7 +117,9 @@ export default function WeekReview({
         <Panel label="This week's targets" flush action={<Button size="sm" variant="ghost" to="/goals">Manage</Button>}>
           <ListRows>
             {weeklyGoals.map((goal) => {
-              const progress = goalProgress(goal, thisWeekTransactions)
+              // Measured on every row of the week, and against the same
+              // wallets Daily HQ's goals use.
+              const progress = goalProgress(goal, thisWeekRaw || thisWeekTransactions, { liquidWalletIds })
               const met = progress.measured ? progress.met : Boolean(goal.completed)
               return (
                 <ListRow

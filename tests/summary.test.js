@@ -8,6 +8,8 @@ import {
   budgetPace,
   isKnownCategory,
   TRANSFER_CATEGORIES,
+  walletSets,
+  pairOwnMoves,
 } from '../src/lib/summary.js'
 
 const LIQUID = new Set(['gt', 'opay', 'cash'])
@@ -341,5 +343,81 @@ describe('voided transactions', () => {
   it('leaves voided transfers out of movedAside', () => {
     const txns = [{ type: 'debit', amount: 30000, category: 'Savings Transfer', voided: true }]
     expect(summarizeMonth(txns, null).movedAside).toBe(0)
+  })
+})
+
+describe('summarizeMonth, the shared reading (with incomeWalletIds)', () => {
+  const sets = walletSets([
+    { id: 'gtb', type: 'bank' },
+    { id: 'opay', type: 'mobile' },
+    { id: 'cash', type: 'cash' },
+    { id: 'piggy', type: 'savings' },
+  ])
+  const r = (id, type, amount, category, wallet_id, date = '2026-12-03', extra = {}) => ({ id, type, amount, category, wallet_id, transaction_date: date, ...extra })
+
+  it('walletSets: liquid types active or not, bank and mobile for income, cash apart', () => {
+    const s = walletSets([{ id: 'a', type: 'bank', is_active: false }, { id: 'b', type: 'cash' }, { id: 'c', type: 'savings' }])
+    expect([...s.liquidWalletIds]).toEqual(['a', 'b'])
+    expect([...s.incomeWalletIds]).toEqual(['a'])
+    expect([...s.cashWalletIds]).toEqual(['b'])
+  })
+
+  it('counts an unpaired Cash Received credit on a bank or mobile wallet as income', () => {
+    const rows = [r('s', 'credit', 400000, 'Cash Received', 'gtb'), r('c', 'credit', 50000, 'Cash Received', 'opay')]
+    expect(summarizeMonth(rows, sets.liquidWalletIds).income).toBe(0)
+    expect(summarizeMonth(rows, sets.liquidWalletIds, sets).income).toBe(450000)
+  })
+
+  it('keeps a paired ATM run a move, and the cash check surplus out of income', () => {
+    const rows = [
+      r('w', 'debit', 20000, 'Cash Withdrawal', 'gtb'),
+      r('in', 'credit', 20000, 'Cash Received', 'cash'),
+      r('surplus', 'credit', 700, 'Cash Received', 'cash', '2026-12-09'),
+    ]
+    const s = summarizeMonth(rows, sets.liquidWalletIds, sets)
+    expect(s).toMatchObject({ income: 0, spent: 0, movedAside: 20000 })
+  })
+
+  it('treats a move with an Uncategorized leg as a move, not spending', () => {
+    const rows = [r('d', 'debit', 30000, 'Uncategorized', 'gtb'), r('c', 'credit', 30000, 'Transfer In', 'opay', '2026-12-04')]
+    expect(summarizeMonth(rows, sets.liquidWalletIds).spent).toBe(30000)
+    expect(summarizeMonth(rows, sets.liquidWalletIds, sets)).toMatchObject({ spent: 0, income: 0, movedAside: 30000 })
+  })
+
+  it('a Cash Received credit paired with a debit on another own wallet stays a move', () => {
+    const rows = [r('d', 'debit', 15000, 'Transfer Out', 'opay'), r('c', 'credit', 15000, 'Cash Received', 'gtb')]
+    expect(summarizeMonth(rows, sets.liquidWalletIds, sets)).toMatchObject({ income: 0, movedAside: 15000 })
+  })
+
+  it('keeps every other transfer category a transfer: unpaired Transfer In, Savings Transfer', () => {
+    const rows = [r('t', 'credit', 25000, 'Transfer In', 'gtb'), r('s', 'debit', 10000, 'Savings Transfer', 'gtb')]
+    expect(summarizeMonth(rows, sets.liquidWalletIds, sets)).toMatchObject({ income: 0, spent: 0, movedAside: 10000 })
+  })
+
+  it('uses a pairing worked out over a wider span when given one', () => {
+    const debit = r('d', 'debit', 5000, 'Transfer Out', 'opay', '2026-11-30')
+    const credit = r('c', 'credit', 5000, 'Cash Received', 'gtb', '2026-12-01')
+    expect(summarizeMonth([credit], sets.liquidWalletIds, sets).income).toBe(5000)
+    const ownMoves = pairOwnMoves([debit, credit], sets.liquidWalletIds)
+    expect(summarizeMonth([credit], sets.liquidWalletIds, { ...sets, ownMoves }).income).toBe(0)
+  })
+})
+
+describe('pairOwnMoves', () => {
+  const r = (id, type, category, wallet_id, date, amount = 1000) => ({ id, type, amount, category, wallet_id, transaction_date: date })
+
+  it('pairs different wallets, equal amounts, a day apart, at least one transfer category', () => {
+    const d = r('d', 'debit', 'Transfer Out', 'a', '2026-12-01')
+    const c = r('c', 'credit', 'Transfer In', 'b', '2026-12-02')
+    const p = pairOwnMoves([d, c])
+    expect(p.get(d)).toBe(c)
+    expect(p.get(c)).toBe(d)
+  })
+
+  it('refuses two Uncategorized rows, the same wallet, two days apart, or neither leg liquid', () => {
+    expect(pairOwnMoves([r('d', 'debit', 'Uncategorized', 'a', '2026-12-01'), r('c', 'credit', 'Uncategorized', 'b', '2026-12-01')]).size).toBe(0)
+    expect(pairOwnMoves([r('d', 'debit', 'Transfer Out', 'a', '2026-12-01'), r('c', 'credit', 'Transfer In', 'a', '2026-12-01')]).size).toBe(0)
+    expect(pairOwnMoves([r('d', 'debit', 'Transfer Out', 'a', '2026-12-01'), r('c', 'credit', 'Transfer In', 'b', '2026-12-03')]).size).toBe(0)
+    expect(pairOwnMoves([r('d', 'debit', 'Transfer Out', 'a', '2026-12-01'), r('c', 'credit', 'Transfer In', 'b', '2026-12-01')], ['x']).size).toBe(0)
   })
 })

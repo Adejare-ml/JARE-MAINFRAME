@@ -90,6 +90,14 @@ export const GATED_COLUMNS = {
   // The net-worth history behind the Budget sparkline. A database behind
   // 018 costs the sparkline only, but the banner should still name the file.
   'wallet_snapshots.total_balance': '018_wallet_snapshots.sql',
+  // Net position beside net worth in the daily snapshot (057). Budget works
+  // net position out live from the debts table (src/lib/position.js), so a
+  // database behind 057 costs only the stored history of it; nothing
+  // selects these columns unless hasColumn says they exist.
+  'wallet_snapshots.net_position': '057_net_position.sql',
+  'wallet_snapshots.i_owe': '057_net_position.sql',
+  'wallet_snapshots.owed_to_me': '057_net_position.sql',
+  'wallet_snapshots.in_cycles': '057_net_position.sql',
 
   // A whole table rather than a column, which is why probeSchema had to learn
   // about 42P01 above. One key is enough to make the banner name the file;

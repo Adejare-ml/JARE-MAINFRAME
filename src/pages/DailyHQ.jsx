@@ -6,10 +6,14 @@ import CashReconciliation from '../components/CashReconciliation'
 import ErrorState from '../components/ui/ErrorState'
 import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh'
 import { useAuth } from '../hooks/useAuth'
-import { summarizeMonth, safeToSpend, budgetPace } from '../lib/summary'
+import { budgetPace, walletSets } from '../lib/summary'
+import { monthPosition, countableRows, positionFrom, DEFAULT_BUDGET_TARGET } from '../lib/position'
+import { legacyFigures, changedFigures } from '../lib/moneyNote'
+import SafeToSpendWorking from '../components/money/SafeToSpendWorking'
+import MoneyChangeNote from '../components/money/MoneyChangeNote'
 import { upcomingDebts, paidTotals } from '../lib/debts'
 import { generateTasks } from '../lib/generateTasks'
-import { isTaskDone, goalProgress, GENERATED_SLOT_BASE, REPO_METRIC, staleGoals, STALE_GOAL_DAYS } from '../lib/planning'
+import { isTaskDone, GENERATED_SLOT_BASE, REPO_METRIC, staleGoals, STALE_GOAL_DAYS } from '../lib/planning'
 import { dailyInsight } from '../lib/insight'
 import { currentStreak } from '../lib/activity'
 import { hasColumn, pendingMigrations } from '../lib/schema'
@@ -47,8 +51,8 @@ import Icon from '../components/ui/Icon'
 import {
   transactionListColumns,
   orderGoalsBySlot,
-  transactionSummaryColumns,
-  startOfMonth,
+  transactionRecurrenceColumns,
+  savingGoalsQuery,
   toDateOnly,
   daysAgo,
   startOfWeek,
@@ -76,6 +80,11 @@ export default function DailyHQ() {
   const [recentRows, setRecentRows] = useState([])
   const [debts, setDebts] = useState([])
   const [linkedRows, setLinkedRows] = useState([])
+  // save_at_least goals of every cadence whose period includes today: what
+  // safe to spend subtracts (src/lib/position.js), the same set the
+  // forecast and Budget read.
+  const [savingGoals, setSavingGoals] = useState([])
+  const [workingOpen, setWorkingOpen] = useState(false)
   // Every daily row in the grid window. Today's list, yesterday's count and the
   // activity grid are all derived from this one array.
   const [dailyTasks, setDailyTasks] = useState([])
@@ -96,7 +105,7 @@ export default function DailyHQ() {
   const [staleGoalCount, setStaleGoalCount] = useState(0)
   const [warnThreshold, setWarnThreshold] = useState(10000)
   // Default until the user sets one in Settings; the bar hides at 0.
-  const [budgetTarget, setBudgetTarget] = useState(85000)
+  const [budgetTarget, setBudgetTarget] = useState(DEFAULT_BUDGET_TARGET)
   // How today's insight (below) is worded, not which fact it picks -- see
   // src/lib/insight.js. Set in Settings, Cleo-style.
   const [plannerVoice, setPlannerVoice] = useState('encouraging')
@@ -116,8 +125,11 @@ export default function DailyHQ() {
 
   // One fetch serves the month card, yesterday, and both weeks of the review.
   // Reaching back to the earliest of them means the Day/Week toggle is pure
-  // derivation -- no second query, no spinner between modes.
-  const earliestNeeded = [startOfMonth(), yesterdayDate, lastWeekStart].sort()[0]
+  // derivation -- no second query, no spinner between modes. positionFrom is
+  // the month less the 14 days a refund may trail its charge, which is
+  // always earlier than yesterday and last week's Monday, and the same span
+  // Budget reads, so the two pages pair the same refunds.
+  const earliestNeeded = [positionFrom(todayDate), yesterdayDate, lastWeekStart].sort()[0]
   const shortDate = new Date().toLocaleDateString('en-GB', {
     weekday: 'short',
     day: 'numeric',
@@ -136,7 +148,7 @@ export default function DailyHQ() {
       // is checked: supabase-js returns errors rather than throwing, so the
       // old destructure-data-only version made the catch unreachable and a
       // total network failure rendered "Total: ₦0.00" and "All clear!".
-      const [walletsRes, recentRes, countRes, settingsRes, monthRes, goalsRes, debtsRes, briefRes, linkedRes, pushRes, oldestRes, staleRes] =
+      const [walletsRes, recentRes, countRes, settingsRes, monthRes, goalsRes, debtsRes, briefRes, linkedRes, pushRes, oldestRes, staleRes, savingRes] =
         await Promise.all([
           supabase.from('wallets').select('*'),
           excludeVoided(
@@ -162,10 +174,12 @@ export default function DailyHQ() {
           // summed together -- folding last month's spending into this month's
           // total is exactly the kind of quietly-wrong number this app keeps
           // having to fix.
+          // Payee and narration too: a refund is paired with its charge by
+          // payee (src/lib/refunds.js).
           excludeVoided(
             supabase
               .from('transactions')
-              .select(transactionSummaryColumns())
+              .select(transactionRecurrenceColumns())
               .gte('transaction_date', earliestNeeded),
           ),
           // Eight weeks, not just today: the same rows feed today's list,
@@ -219,6 +233,8 @@ export default function DailyHQ() {
               .lt('target_date', daysAgo(STALE_GOAL_DAYS))
               .limit(50),
           ),
+          // Additive: without them safe to spend subtracts no goals.
+          hasColumn('goals.metric') ? savingGoalsQuery(supabase, todayDate) : Promise.resolve({ data: [], error: null }),
         ])
 
       const firstError =
@@ -240,6 +256,8 @@ export default function DailyHQ() {
       if (pushRes.error) console.warn('Reminder devices unavailable:', pushRes.error.message)
       setSubscriberCount(pushRes.error ? null : pushRes.count ?? null)
       setOldestUnreviewed(oldestRes.error ? null : oldestRes.data?.transaction_date || null)
+      if (savingRes.error) console.warn('Savings goals unavailable:', savingRes.error.message)
+      setSavingGoals(savingRes.error ? [] : savingRes.data || [])
       if (staleRes.error) console.warn('Stale goals unavailable:', staleRes.error.message)
       setStaleGoalCount(staleRes.error ? 0 : staleGoals(staleRes.data || [], todayDate).length)
 
@@ -480,10 +498,11 @@ export default function DailyHQ() {
   const savingsWallets = activeWallets.filter(w => w.type === 'savings')
   const investmentWallets = activeWallets.filter(w => w.type === 'investment')
 
-  const liquidBalance = liquidWallets.reduce((sum, w) => sum + Number(w.balance || 0), 0)
-  const savingsBalance = savingsWallets.reduce((sum, w) => sum + Number(w.balance || 0), 0)
-  const investmentBalance = investmentWallets.reduce((sum, w) => sum + Number(w.balance || 0), 0)
-  const totalBalance = liquidBalance + savingsBalance + investmentBalance
+  // The month's figures and safe to spend, worked out once for every
+  // surface (src/lib/position.js): Budget and Ask call the same function.
+  const position = monthPosition({ wallets, rows: recentRows, goals: savingGoals, budgetTarget, today: todayDate })
+  const { liquidBalance, savingsBalance, investmentBalance } = position
+  const totalBalance = position.netWorth
 
   const hasSavingsOrInvestments = savingsWallets.length > 0 || investmentWallets.length > 0
 
@@ -523,14 +542,14 @@ export default function DailyHQ() {
     pendingMigrations: pendingMigrations(),
   })
 
-  // Monthly Spending Progress. The old version summed the 3-row "recent"
-  // query -- the headline card was three transactions divided by a hardcoded
-  // 85000. Now: the real month query through the same tested math Budget uses,
-  // transfers excluded, against a target set in Settings.
-  // One fetch, three windows. Splitting rather than summing keeps the month
-  // card exact on the 1st, when `earliestNeeded` reaches into last month.
-  const monthTransactions = recentRows.filter((t) => t.transaction_date >= startOfMonth())
-  const yesterdayTransactions = recentRows.filter((t) => t.transaction_date === yesterdayDate)
+  // One fetch, several windows. The week review and yesterday read the
+  // same countable rows as the month (refunds netted, own-wallet moves
+  // paired over the whole span), so "spent" means one thing on all of them.
+  // Today's list and the activity grid judge goals against the raw rows.
+  const sets = walletSets(wallets)
+  const counted = countableRows(recentRows, sets)
+  const summaryOptions = { incomeWalletIds: sets.incomeWalletIds, ownMoves: counted.ownMoves }
+  const yesterdayTransactions = counted.rows.filter((t) => t.transaction_date === yesterdayDate)
   const todayTransactions = recentRows.filter((t) => t.transaction_date === todayDate)
 
   // The goals query returns both cadences; split them once here rather than
@@ -544,12 +563,15 @@ export default function DailyHQ() {
   const todayTasks = dayRows.filter((t) => t.target_date === todayDate)
   const yesterdayTasks = dayRows.filter((t) => t.target_date === yesterdayDate)
 
-  const thisWeekTransactions = recentRows.filter(
+  const thisWeekTransactions = counted.rows.filter(
     (t) => t.transaction_date >= weekStart && t.transaction_date <= weekEnd,
   )
-  const lastWeekTransactions = recentRows.filter(
+  const lastWeekTransactions = counted.rows.filter(
     (t) => t.transaction_date >= lastWeekStart && t.transaction_date < weekStart,
   )
+  // Goals are measured on everything that happened, refunds included.
+  const thisWeekRaw = recentRows.filter((t) => t.transaction_date >= weekStart && t.transaction_date <= weekEnd)
+  const lastWeekRaw = recentRows.filter((t) => t.transaction_date >= lastWeekStart && t.transaction_date < weekStart)
 
   // The grid and yesterday's count must judge a measured task by the ledger of
   // ITS OWN day, not today's -- otherwise a task met last Tuesday reads as
@@ -569,35 +591,21 @@ export default function DailyHQ() {
   // Every liquid wallet, active or not: a deactivated wallet keeps its
   // history, and dropping it from the counted set erased every past month's
   // spending from it. Active-only stays right for balances, above.
-  const liquidWalletIds = new Set(
-    wallets.filter(w => ['bank', 'mobile', 'cash'].includes(w.type)).map(w => w.id),
+  const liquidWalletIds = sets.liquidWalletIds
+  const totalSpent = position.spent
+  const committedGoals = position.committedGoals
+  const safeToSpendToday = position.safeToSpend
+
+  // What the figures were before they were shared, for the one-time note.
+  const moneyChanges = changedFigures(
+    legacyFigures({ wallets, rows: recentRows, goals: savingGoals, budgetTarget, today: todayDate, page: 'hq' }),
+    position,
+    ['safeToSpend', 'spent'],
   )
-  const monthSummary = summarizeMonth(monthTransactions, liquidWalletIds)
-  const totalSpent = monthSummary.spent
-
-  // Money already spoken for: today's and this week's save_at_least targets,
-  // each judged against the same correctly-scoped transactions TodayList and
-  // WeekReview already use for the same goals -- a daily target against a
-  // week of transactions would overcount what is left to save.
-  const committedGoals = [...todayTasks, ...weeklyGoals]
-    .filter((g) => g.metric === 'save_at_least')
-    .reduce((sum, g) => {
-      const progress = goalProgress(g, g.period === 'daily' ? todayTransactions : thisWeekTransactions, { liquidWalletIds })
-      return sum + Math.max(0, (progress.target || 0) - (progress.done || 0))
-    }, 0)
-
-  const safeToSpendToday = safeToSpend({
-    liquidBalance,
-    spent: totalSpent,
-    budgetTarget,
-    committedGoals,
-  })
   const percentSpent = budgetTarget > 0
     ? Math.min(Math.round((totalSpent / budgetTarget) * 100), 100)
     : null
 
-  // Same shape Budget.jsx already computes independently -- neither page
-  // fetches the other's data, so each works this out from what it has.
   const now = new Date()
   const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate()
   const pace = budgetPace(budgetTarget, totalSpent, now.getDate(), daysInMonth)
@@ -750,20 +758,40 @@ export default function DailyHQ() {
             {/* The hero: what can be spent today, the month it sits in, and
                 one sentence chosen from those same numbers (src/lib/insight.js). */}
             <Panel label="Safe to spend" action={statusChip && <Badge label={statusChip} tone={chip} />}>
-              <Readout
-                size="display"
-                value={safeToSpendToday}
-                tone={safeToSpendToday < 0 ? 'danger' : 'default'}
-                sub={
-                  committedGoals > 0 ? (
-                    <>
-                      After <Money amount={committedGoals} kobo={false} tone="muted" /> still owed to goals.
-                    </>
-                  ) : (
-                    'After the money already spoken for.'
-                  )
-                }
-              />
+              {/* Tap for the working: balance, minus goals, minus what the
+                  budget holds back (src/components/money/SafeToSpendWorking.jsx). */}
+              <div
+                role="button"
+                tabIndex={0}
+                aria-haspopup="dialog"
+                aria-label="Show how safe to spend is worked out"
+                onClick={() => setWorkingOpen(true)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    setWorkingOpen(true)
+                  }
+                }}
+                className="press-surface -mx-2 px-2 py-1 rounded-control cursor-pointer"
+              >
+                <Readout
+                  size="display"
+                  value={safeToSpendToday}
+                  tone={safeToSpendToday < 0 ? 'danger' : 'default'}
+                  sub={
+                    <span className="inline-flex items-center gap-1">
+                      {committedGoals > 0 ? (
+                        <span>
+                          After <Money amount={committedGoals} kobo={false} tone="muted" /> still owed to goals.
+                        </span>
+                      ) : (
+                        <span>After the money already spoken for.</span>
+                      )}
+                      <Icon name="chevR" size={16} className="text-muted shrink-0" />
+                    </span>
+                  }
+                />
+              </div>
               <div className="mt-3 space-y-1.5">
                 {percentSpent != null && (
                   <ProgressBar
@@ -789,6 +817,10 @@ export default function DailyHQ() {
                 <span className="money whitespace-normal">{insight.text}</span>
               </p>
             </Panel>
+
+            <SafeToSpendWorking isOpen={workingOpen} onClose={() => setWorkingOpen(false)} position={position} />
+
+            <MoneyChangeNote page="hq" changes={moneyChanges} />
 
             {/* Today's food, with the add-food sheet one tap away. */}
             <DietCard />
@@ -914,7 +946,7 @@ export default function DailyHQ() {
               )}
             </Panel>
 
-            <Yesterday transactions={yesterdayTransactions} tasks={yesterdayTasks} isDone={doneOn} liquidWalletIds={liquidWalletIds} />
+            <Yesterday transactions={yesterdayTransactions} tasks={yesterdayTasks} isDone={doneOn} liquidWalletIds={liquidWalletIds} summaryOptions={summaryOptions} />
 
             <ActivityGrid tasks={dayRows} isDone={doneOn} today={todayDate} isUnknown={isUnknownTask} />
           </>
@@ -926,11 +958,13 @@ export default function DailyHQ() {
             thisWeekTransactions={thisWeekTransactions}
             lastWeekTransactions={lastWeekTransactions}
             liquidWalletIds={liquidWalletIds}
+            summaryOptions={summaryOptions}
+            thisWeekRaw={thisWeekRaw}
             weeklyGoals={weeklyGoals}
             lastWeekGoals={lastWeekGoals}
             dailyTasks={dayRows}
             isDone={doneOn}
-            isLastWeekGoalDone={(goal) => isTaskDone(goal, lastWeekTransactions)}
+            isLastWeekGoalDone={(goal) => isTaskDone(goal, lastWeekRaw)}
             today={todayDate}
           />
         )}

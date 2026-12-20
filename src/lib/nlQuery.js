@@ -10,8 +10,9 @@
  * set of named functions cannot: the model's only power is to pick one of
  * these by NAME and supply its declared arguments, and `runQuery` validates
  * both before anything runs. The actual arithmetic is the same pure functions
- * every other page already uses -- summarizeMonth, goalProgress, debtTotals
- * -- so an answer from here can never disagree with the number on screen.
+ * every other page already uses -- monthPosition, goalProgress, debtTotals
+ * -- so an answer from here can never disagree with the number on screen
+ * (tests/moneyTruth.parity.test.js holds it to that).
  *
  * `runQuery` never throws. An unknown function name, a missing or
  * wrong-typed argument, or an error inside a query function all come back as
@@ -19,9 +20,40 @@
  * planReview.js and recapReview.js both follow.
  */
 
-import { summarizeMonth } from './summary.js'
-import { goalProgress } from './planning.js'
-import { debtTotals } from './debts.js'
+import { monthPosition, netPosition, DEFAULT_BUDGET_TARGET } from './position.js'
+import { goalProgress, periodWindow } from './planning.js'
+import { debtTotals, paidTotals } from './debts.js'
+
+/**
+ * Everything a query reads, built from what ask-question fetched, the same
+ * way Daily HQ and Budget build their figures: one monthPosition (every
+ * liquid wallet, active or not; refunds netted; a Cash Received salary
+ * counted; savings goals subtracted from safe to spend) and debts with the
+ * repayments the ledger links to them. Pure, so the edge function (Deno)
+ * and the parity test call the same code.
+ *
+ * @param {{wallets?: object[], transactions?: object[], goals?: object[], debts?: object[], linkedRows?: object[],
+ *   budgetTarget?: number|null, today: string}} input - transactions from positionFrom(today) on
+ */
+export function askContext({ wallets = [], transactions = [], goals = [], debts = [], linkedRows = [], budgetTarget, today } = {}) {
+  const rows = (transactions || []).filter((t) => t && !t.voided)
+  const position = monthPosition({ wallets, rows, goals, budgetTarget: budgetTarget === undefined ? DEFAULT_BUDGET_TARGET : budgetTarget, today })
+  const openDebts = (debts || []).filter((d) => d && !d.settled)
+  return {
+    position,
+    net: netPosition({ netWorth: position.netWorth, debts: openDebts, linkedRows }),
+    paidByDebt: paidTotals(openDebts, linkedRows || []),
+    goals: goals || [],
+    transactions: rows,
+    wallets: wallets || [],
+    debts: openDebts,
+  }
+}
+
+/** The month's position from a context, built on the spot when a caller passed raw fields. */
+function positionOf(ctx) {
+  return ctx.position || monthPosition({ wallets: ctx.wallets, rows: ctx.transactions, goals: ctx.goals, budgetTarget: ctx.budgetTarget, today: ctx.today })
+}
 
 /**
  * @typedef {{type: 'string'|'number', required?: boolean}} ParamSpec
@@ -31,19 +63,44 @@ import { debtTotals } from './debts.js'
 /** @type {Record<string, QueryEntry>} */
 const QUERIES = {
   spendThisMonth: {
-    description: "This month's total spend so far, transfers excluded.",
+    description: "This month's total spend so far: refunds and moves between your own wallets left out.",
+    params: {},
+    run: (args, ctx) => ({ spent: positionOf(ctx).spent }),
+  },
+
+  incomeThisMonth: {
+    description: "This month's income so far, a salary filed as Cash Received included; refunds and own-wallet moves left out.",
+    params: {},
+    run: (args, ctx) => ({ income: positionOf(ctx).income }),
+  },
+
+  safeToSpend: {
+    description: 'What is safe to spend now, with how it is worked out: balance, minus savings goals, minus what the budget holds back.',
     params: {},
     run: (args, ctx) => {
-      const { spent } = summarizeMonth(ctx.monthTransactions, ctx.liquidWalletIds)
-      return { spent }
+      const p = positionOf(ctx)
+      return {
+        safeToSpend: p.safeToSpend,
+        liquidBalance: p.liquidBalance,
+        committedGoals: p.committedGoals,
+        spokenFor: p.spokenFor,
+        budgetTarget: p.budgetTarget,
+        spent: p.spent,
+      }
     },
+  },
+
+  netWorth: {
+    description: 'Net worth (every active wallet) and net position (less what you owe, plus what you are owed and ajo contributions).',
+    params: {},
+    run: (args, ctx) => ctx.net || netPosition({ netWorth: positionOf(ctx).netWorth, debts: ctx.debts }),
   },
 
   spendByCategory: {
     description: 'How much went to one category this month.',
     params: { category: { type: 'string', required: true } },
     run: (args, ctx) => {
-      const { byCategory } = summarizeMonth(ctx.monthTransactions, ctx.liquidWalletIds)
+      const { byCategory } = positionOf(ctx)
       const wanted = args.category.toLowerCase()
       const row = (byCategory || []).find((c) => c.category.toLowerCase() === wanted)
       return { category: args.category, total: row ? row.total : 0 }
@@ -56,7 +113,10 @@ const QUERIES = {
     run: (args, ctx) => {
       const goal = (ctx.goals || []).find((g) => g.id === args.goalId)
       if (!goal) return { found: false }
-      return { found: true, ...goalProgress(goal, ctx.goalTransactions || []) }
+      // Judged on its own period, against the wallets the pages use.
+      const w = periodWindow(goal)
+      const rows = (ctx.transactions || []).filter((t) => !w || (t.transaction_date >= w.from && t.transaction_date <= w.to))
+      return { found: true, ...goalProgress(goal, rows, { liquidWalletIds: positionOf(ctx).liquidWalletIds }) }
     },
   },
 
@@ -73,7 +133,8 @@ const QUERIES = {
   debtsOutstanding: {
     description: 'Totals owed and owing across every open debt.',
     params: {},
-    run: (args, ctx) => debtTotals(ctx.debts || []),
+    // Linked repayments counted, as Daily HQ and Debts count them.
+    run: (args, ctx) => debtTotals(ctx.debts || [], ctx.paidByDebt || {}),
   },
 }
 
@@ -118,10 +179,9 @@ function validateArgs(spec, rawArgs) {
  * text.
  *
  * @param {{function: string, args?: object}} call
- * @param {object} [context] - pre-fetched, already-scoped data the query
- *   functions read (monthTransactions, liquidWalletIds, goals,
- *   goalTransactions, wallets, debts) -- never fetched by this file itself,
- *   so it stays free of any database or network dependency.
+ * @param {object} [context] - from askContext: pre-fetched data the query
+ *   functions read, never fetched by this file itself, so it stays free of
+ *   any database or network dependency.
  * @returns {{ok: true, result: object} | {ok: false, reason: string}}
  */
 export function runQuery(call, context = {}) {

@@ -59,4 +59,5 @@ export const MIGRATION_FILES = [
   '054_photo_meal_lock.sql',
   '055_discovery_followups.sql',
   '056_migration_ledger.sql',
+  '057_net_position.sql',
 ]

@@ -449,6 +449,44 @@ async function runChecks() {
     eq(run.ok, true, 'run ok')
   })
 
+  await check('snapshot_net_worth fills net position beside an unchanged total_balance (057)', async () => {
+    const gtb = await wallet('gtbank')
+    // Earlier checks leave debts of their own; measure on top of them.
+    const base = await one('select i_owe::float8 as i_owe, owed_to_me::float8 as owed, in_cycles::float8 as cycles from jare_debt_totals($1)', [OWNER])
+    const [loan] = await q(
+      "insert into debts (user_id, direction, kind, counterparty, principal, amount_paid) values ($1, 'i_owe', 'loan', 'Chuka', 100000, 20000) returning id",
+      [OWNER],
+    )
+    await q("insert into debts (user_id, direction, kind, counterparty, principal, amount_paid) values ($1, 'owed_to_me', 'loan', 'Bisi', 25000, 0)", [OWNER])
+    await q("insert into debts (user_id, direction, kind, counterparty, contribution, cycle_size, cycle_position) values ($1, 'i_owe', 'ajo', 'Market ajo', 10000, 6, 3)", [OWNER])
+    await q("insert into debts (user_id, direction, kind, counterparty, principal, settled) values ($1, 'i_owe', 'loan', 'Paid off', 50000, true)", [OWNER])
+    // Linked repayments: one counts; a voided one and a credit do not.
+    await q(
+      `insert into transactions (user_id, wallet_id, type, amount, source, transaction_id, category, transaction_date, debt_id, voided)
+       values ($1, $2, 'debit', 10000, 'manual', 'db057-a', 'Loan Repayment', $3, $4, false),
+              ($1, $2, 'debit', 5000, 'manual', 'db057-b', 'Loan Repayment', $3, $4, true),
+              ($1, $2, 'credit', 7000, 'manual', 'db057-c', 'Loan Repayment', $3, $4, false)`,
+      [OWNER, gtb.id, TODAY, loan.id],
+    )
+    const r = (await one("select snapshot_net_worth($1::date) as r", ['2001-01-01'])).r
+    assert(r.ok, `snapshot: ${JSON.stringify(r)}`)
+    const row = await one(
+      `select total_balance::float8 as total, i_owe::float8 as i_owe, owed_to_me::float8 as owed, in_cycles::float8 as cycles, net_position::float8 as net
+         from wallet_snapshots where user_id = $1 and snapshot_date = '2001-01-01'`,
+      [OWNER],
+    )
+    const balances = await one('select coalesce(sum(balance), 0)::float8 as s from wallets where user_id = $1 and is_active is true', [OWNER])
+    eq(row.total, balances.s, 'total_balance is still the active wallets summed')
+    eq(row.i_owe - base.i_owe, 70000, 'i_owe: 100,000 less 20,000 typed and 10,000 linked')
+    eq(row.owed - base.owed, 25000, 'owed_to_me')
+    eq(row.cycles - base.cycles, 30000, 'in_cycles: three rounds of 10,000')
+    eq(row.net, row.total - row.i_owe + row.owed + row.cycles, 'net_position')
+    eq(Number(r.net_position), row.net, 'the function answers what it wrote')
+    // Rows written before 057 keep null rather than a made-up figure.
+    const nullable = await one("select is_nullable from information_schema.columns where table_name = 'wallet_snapshots' and column_name = 'net_position'")
+    eq(nullable.is_nullable, 'YES', 'net_position nullable')
+  })
+
   await check('the two pg_cron schedules exist as the migrations wrote them', async () => {
     const rows = await q('select jobname, schedule from cron.job order by jobname')
     eq(rows.map((r) => `${r.jobname}@${r.schedule}`).join(' '), 'reconcile-balances@30 10 * * * snapshot-net-worth@0 10 * * *', 'cron jobs')
