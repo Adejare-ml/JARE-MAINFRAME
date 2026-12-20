@@ -25,11 +25,40 @@ describe('matchRefunds', () => {
     expect(matchRefunds([row('c', 'credit', 5000, '2026-09-30', { description: 'refund' }), row('d', 'debit', 5000, '2026-10-01')])).toEqual([])
   })
 
-  it('stops looking after the window and never touches transfers or voided rows', () => {
+  it('stops looking after the window and never touches voided rows', () => {
     const late = `2026-10-${String(1 + REFUND_WINDOW_DAYS + 1).padStart(2, '0')}`
     expect(matchRefunds([row('d', 'debit', 5000, '2026-10-01'), row('c', 'credit', 5000, late, { description: 'refund' })])).toEqual([])
-    expect(matchRefunds([row('d', 'debit', 5000, '2026-10-01', { category: 'Transfer Out' }), row('c', 'credit', 5000, '2026-10-02', { description: 'reversal' })])).toEqual([])
     expect(matchRefunds([row('d', 'debit', 5000, '2026-10-01', { voided: true }), row('c', 'credit', 5000, '2026-10-02', { description: 'reversal' })])).toEqual([])
+  })
+
+  it('nets a refund the Routine filed as Cash Received (it skipped every transfer category before)', () => {
+    const rows = [row('d', 'debit', 15000, '2026-10-01'), row('c', 'credit', 15000, '2026-10-04', { category: 'Cash Received', recipient: '', description: 'REFUND JUMIA ORDER' })]
+    expect(matchRefunds(rows).map((m) => [m.debit.id, m.credit.id])).toEqual([['d', 'c']])
+  })
+
+  it('nets a transfer out that bounced back on the same wallet', () => {
+    const rows = [row('d', 'debit', 5000, '2026-10-01', { category: 'Transfer Out' }), row('c', 'credit', 5000, '2026-10-02', { category: 'Cash Received', description: 'reversal' })]
+    expect(matchRefunds(rows)).toHaveLength(1)
+  })
+
+  it('never takes an own-wallet move as a refund, decided by pairing rather than category', () => {
+    // GTBank to OPay with the debit leg filed Uncategorized, and a credit on
+    // the sending wallet that says reversal: the move is not the charge.
+    const rows = [
+      row('d', 'debit', 5000, '2026-10-01', { category: 'Uncategorized', recipient: 'OPAY' }),
+      row('m', 'credit', 5000, '2026-10-01', { category: 'Transfer In', wallet_id: 'w2', recipient: 'OPAY' }),
+      row('c', 'credit', 5000, '2026-10-03', { category: 'Cash Received', description: 'reversal' }),
+    ]
+    expect(matchRefunds(rows)).toEqual([])
+    expect(matchRefunds(rows, { liquidIds: ['w1', 'w2'] })).toEqual([])
+  })
+
+  it('leaves moves into savings and the cash check surplus alone', () => {
+    const saving = [row('d', 'debit', 5000, '2026-10-01', { category: 'Savings Transfer', recipient: 'PIGGYVEST' }), row('c', 'credit', 5000, '2026-10-03', { category: 'Cash Received', recipient: 'PIGGYVEST' })]
+    expect(matchRefunds(saving)).toEqual([])
+    const cash = [row('d', 'debit', 2000, '2026-10-01', { wallet_id: 'cash', description: 'Cash reconciliation' }), row('c', 'credit', 2000, '2026-10-02', { wallet_id: 'cash', category: 'Cash Received', description: 'Cash reconciliation' })]
+    expect(matchRefunds(cash)).toHaveLength(1)
+    expect(matchRefunds(cash, { cashIds: ['cash'] })).toEqual([])
   })
 
   it('uses each debit once, taking the latest charge for a refund', () => {

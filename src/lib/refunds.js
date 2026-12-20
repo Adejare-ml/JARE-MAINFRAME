@@ -12,14 +12,24 @@
  * after the debit, within `windowDays`; and either the credit's text says
  * refund/reversal, or the two rows share a payee word. Equal amounts alone
  * are not enough -- ₦5,000 out to a friend and ₦5,000 in from a client the
- * same week is two transactions, not one undone. Own-account transfers
- * (TRANSFER_CATEGORIES) are never refunds; summarizeMonth already keeps
- * them out of spending.
+ * same week is two transactions, not one undone.
+ *
+ * What may be a refund is decided by what a row did, not its category, the
+ * way the forecast decides it (docs/specs/2026-12-forecast.md, D3 and D4):
+ * the Routine files a refund as `Cash Received`, a transfer category, so
+ * skipping every transfer category (the rule before "one money truth")
+ * meant the refunds it writes were never netted. Left out instead:
+ * - own-wallet moves, paired by amount, date and different wallets
+ *   (pairOwnMoves in summary.js): money that only moved pockets;
+ * - an unpaired move into savings or investment (Savings Transfer, Savings,
+ *   Investment): money put aside, not spent;
+ * - an unpaired Cash Received credit on a cash wallet: the evening cash
+ *   check finding more than was recorded, not money coming back.
  *
  * Pure. Rows need id, type, amount, wallet_id, transaction_date, and
  * recipient/description for the payee test (transactionRecurrenceColumns).
  */
-import { TRANSFER_CATEGORIES } from './summary.js'
+import { pairOwnMoves, isValidRow, OWN_SAVING_CATEGORIES } from './summary.js'
 
 /** How many days after a debit its refund may still land. */
 export const REFUND_WINDOW_DAYS = 14
@@ -37,19 +47,32 @@ function daysBetween(a, b) {
   return Math.round((new Date(`${b}T00:00:00`) - new Date(`${a}T00:00:00`)) / 86400000)
 }
 
-function usable(t) {
-  return t && !t.voided && Number(t.amount) > 0 && !TRANSFER_CATEGORIES.includes(t.category)
+const OWN_SAVING = new Set(OWN_SAVING_CATEGORIES)
+
+/** The rows that may be a charge or its refund (see the header). */
+function usableRows(transactions, { liquidIds = null, cashIds = null, ownMoves = null } = {}) {
+  const rows = (transactions || []).filter(isValidRow)
+  const paired = ownMoves || pairOwnMoves(rows, liquidIds)
+  const cash = cashIds ? new Set(cashIds) : null
+  return rows.filter((t) => {
+    if (paired.has(t)) return false
+    if (OWN_SAVING.has(t.category)) return false
+    if (cash && t.type === 'credit' && t.category === 'Cash Received' && cash.has(t.wallet_id)) return false
+    return true
+  })
 }
 
 /**
  * Pair credits with the debits they undo.
  *
  * @param {object[]} transactions
- * @param {{windowDays?: number}} [options]
+ * @param {{windowDays?: number, liquidIds?: Iterable<string>|null, cashIds?: Iterable<string>|null, ownMoves?: Map<object, object>|null}} [options] -
+ *   the wallet sets from walletSets() in summary.js; without them any two
+ *   wallets may hold an own-wallet move and no wallet is a cash one
  * @returns {Array<{debit: object, credit: object, reason: 'text'|'payee'}>}
  */
-export function matchRefunds(transactions = [], { windowDays = REFUND_WINDOW_DAYS } = {}) {
-  const rows = (transactions || []).filter(usable)
+export function matchRefunds(transactions = [], { windowDays = REFUND_WINDOW_DAYS, ...wallets } = {}) {
+  const rows = usableRows(transactions, wallets)
   const debits = rows.filter((t) => t.type === 'debit').sort((a, b) => (a.transaction_date < b.transaction_date ? -1 : 1))
   const credits = rows.filter((t) => t.type === 'credit').sort((a, b) => (a.transaction_date < b.transaction_date ? -1 : 1))
   const taken = new Set()
@@ -88,7 +111,7 @@ export function matchRefunds(transactions = [], { windowDays = REFUND_WINDOW_DAY
  * The rows with every matched pair removed, and what was removed.
  *
  * @param {object[]} transactions
- * @param {{windowDays?: number}} [options]
+ * @param {object} [options] - as for matchRefunds
  * @returns {{rows: object[], refunds: Array<{debit: object, credit: object, reason: string}>, netted: number}}
  */
 export function excludeRefunded(transactions = [], options = {}) {

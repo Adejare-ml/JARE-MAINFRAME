@@ -10,8 +10,10 @@ import Money from '../ui/Money'
  * Renders nothing when yesterday held neither spending nor tasks. An empty
  * card that says "₦0.00 spent · 0/0 done" takes the same space to say nothing.
  */
-export default function Yesterday({ transactions, tasks, isDone, liquidWalletIds }) {
-  const summary = summarizeMonth(transactions, liquidWalletIds)
+export default function Yesterday({ transactions, tasks, isDone, liquidWalletIds, summaryOptions = {} }) {
+  // Daily HQ passes countable rows (refunds netted) and the shared reading,
+  // so yesterday's spend means what the month's does.
+  const summary = summarizeMonth(transactions, liquidWalletIds, summaryOptions)
 
   const total = tasks.length
   const done = tasks.filter((t) => isDone(t)).length

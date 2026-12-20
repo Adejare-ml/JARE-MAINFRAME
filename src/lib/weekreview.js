@@ -32,9 +32,10 @@ function on(transactions, date) {
  * @param {Set<string>} liquidWalletIds
  * @param {string} weekStart - the Monday, YYYY-MM-DD
  * @param {string} [today] - days after this are marked `isFuture`
+ * @param {object} [options] - summarizeMonth's shared reading (monthPosition's summaryOptions)
  * @returns {Array<{date: string, label: string, spent: number, isFuture: boolean, isToday: boolean}>}
  */
-export function spendByWeekday(transactions, liquidWalletIds, weekStart, today = toDateOnly(new Date())) {
+export function spendByWeekday(transactions, liquidWalletIds, weekStart, today = toDateOnly(new Date()), options = {}) {
   const days = []
   const cursor = new Date(`${weekStart}T00:00:00`)
 
@@ -43,7 +44,7 @@ export function spendByWeekday(transactions, liquidWalletIds, weekStart, today =
     days.push({
       date,
       label: WEEKDAY_LABELS[i],
-      spent: summarizeMonth(on(transactions, date), liquidWalletIds).spent,
+      spent: summarizeMonth(on(transactions, date), liquidWalletIds, options).spent,
       isFuture: date > today,
       isToday: date === today,
     })
@@ -62,10 +63,13 @@ export function spendByWeekday(transactions, liquidWalletIds, weekStart, today =
  *
  * `share` is null rather than 0 or Infinity when last week was zero: "up 100%"
  * from nothing is not a fact, it is a division that happened to complete.
+ *
+ * Pass rows from countableRows (refunds netted) and its summary options, as
+ * Daily HQ does, and "spent" and "in" mean what they mean on the month.
  */
-export function compareWeeks(thisWeek, lastWeek, liquidWalletIds) {
-  const now = summarizeMonth(thisWeek, liquidWalletIds)
-  const before = summarizeMonth(lastWeek, liquidWalletIds)
+export function compareWeeks(thisWeek, lastWeek, liquidWalletIds, options = {}) {
+  const now = summarizeMonth(thisWeek, liquidWalletIds, options)
+  const before = summarizeMonth(lastWeek, liquidWalletIds, options)
 
   const change = (a, b, lowerIsBetter) => {
     const delta = a - b

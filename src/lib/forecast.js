@@ -18,7 +18,7 @@
  */
 
 import { isYmd, dayNumber, addDays, diffDays, monthEnd, addMonthsClamped, eachDay, ymdAtOffset } from './dayMath.js'
-import { TRANSFER_CATEGORIES } from './summary.js'
+import { LIQUID_TYPES, OWN_SAVING_CATEGORIES, isValidRow, pairOwnMoves } from './summary.js'
 import { excludeRefunded } from './refunds.js'
 import { detectRecurring } from './recurring.js'
 import { SLACK_DAYS, billKey, payeeKey, detectIncome, scheduleOccurrences } from './schedule.js'
@@ -26,10 +26,9 @@ import { debtEvents, paidTotals, isRotating, outstanding, cycleStatus } from './
 import { goalCommitments } from './planning.js'
 import { walletAlertStatus } from './health.js'
 
-/** Wallet types whose balance is spending money. */
-export const LIQUID_TYPES = ['bank', 'mobile', 'cash']
+// Defined beside the month totals (summary.js), which read rows the same way.
+export { LIQUID_TYPES, OWN_SAVING_CATEGORIES }
 /** Categories that always mean the owner's own money moving to or from savings. */
-export const OWN_SAVING_CATEGORIES = ['Savings Transfer', 'Savings', 'Investment']
 export const BASELINE_DAYS = 56
 export const MIN_BASELINE_DAYS = 14
 export const WINSOR_PERCENTILE = 0.95
@@ -59,11 +58,7 @@ export const FORECAST_GATE = {
   maxUnreviewedShare: 0.25, // unreviewed spending as a share of baseline-window spending
 }
 
-const TRANSFER = new Set(TRANSFER_CATEGORIES)
 const OWN_SAVING = new Set(OWN_SAVING_CATEGORIES)
-
-/** A category the refund matcher does not skip (its usable() drops every transfer category). */
-const NEUTRAL_CATEGORY = 'Miscellaneous'
 
 // ───────────────────────────────────────────────────────────────
 // Rows, coverage, baseline
@@ -139,70 +134,8 @@ export function coverage(wallets, now = new Date()) {
   return { covered, excluded, coveredIds, liquidIds, startBalance }
 }
 
-/** Not voided, a positive amount, a direction, a real date (D3). */
-function isValidRow(t) {
-  if (!t || typeof t !== 'object' || t.voided) return false
-  if (t.type !== 'debit' && t.type !== 'credit') return false
-  const amount = Number(t.amount)
-  return Number.isFinite(amount) && amount > 0 && isYmd(t.transaction_date)
-}
-
-function compareIds(a, b) {
-  if (typeof a === 'number' && typeof b === 'number') return a - b
-  const x = String(a ?? '')
-  const y = String(b ?? '')
-  return x < y ? -1 : x > y ? 1 : 0
-}
-
-function byDateThenId(a, b) {
-  if (a.transaction_date !== b.transaction_date) return a.transaction_date < b.transaction_date ? -1 : 1
-  return compareIds(a.id, b.id)
-}
-
-const kobo = (t) => Math.round(Number(t.amount) * 100)
-
-/**
- * Own-wallet moves: a debit on one wallet and a credit of the same amount on
- * another, a day apart at most. Either leg may have been filed as
- * `Uncategorized` (the ingest function does that to a transfer whose
- * counterparty is not the owner), but not both: two uncategorised rows of
- * the same amount are a coincidence.
- * @returns {Map<object, object>} each paired row to its partner
- */
-function pairOwnMoves(valid, liquid) {
-  const candidates = valid.filter((t) => t.wallet_id && (TRANSFER.has(t.category) || t.category === 'Uncategorized'))
-  const debits = candidates.filter((t) => t.type === 'debit').sort(byDateThenId)
-  const creditsByAmount = new Map()
-  for (const credit of candidates.filter((t) => t.type === 'credit').sort(byDateThenId)) {
-    const key = kobo(credit)
-    if (!creditsByAmount.has(key)) creditsByAmount.set(key, [])
-    creditsByAmount.get(key).push(credit)
-  }
-
-  const partner = new Map()
-  for (const debit of debits) {
-    let best = null
-    // Credits are in (date, id) order, so the first that fits is the earliest
-    // with the lowest id; a same-day one, when there is one, wins over it.
-    for (const credit of creditsByAmount.get(kobo(debit)) || []) {
-      if (partner.has(credit)) continue
-      if (credit.wallet_id === debit.wallet_id) continue
-      if (Math.abs(diffDays(debit.transaction_date, credit.transaction_date)) > 1) continue
-      if (!TRANSFER.has(debit.category) && !TRANSFER.has(credit.category)) continue
-      if (!liquid.has(debit.wallet_id) && !liquid.has(credit.wallet_id)) continue
-      if (credit.transaction_date === debit.transaction_date) {
-        best = credit
-        break
-      }
-      if (!best) best = credit
-    }
-    if (best) {
-      partner.set(debit, best)
-      partner.set(best, debit)
-    }
-  }
-  return partner
-}
+// isValidRow and pairOwnMoves (the D3 pairing) live in summary.js, shared
+// with the month totals and the refund matcher.
 
 /**
  * D3 and D4 in one pass: every valid row is put in the class that says what
@@ -253,21 +186,15 @@ export function prepareRows(transactions, { liquidIds, cashIds = new Set() } = {
     }
   }
 
-  // D4. The refund matcher skips every transfer category, and the Routine
-  // files a refund as Cash Received, so it is given copies with a neutral
-  // category. The pairs come back as those copies; `origin` leads home.
-  const origin = new Map()
-  const copies = [...spend, ...income].map((t) => {
-    const copy = TRANSFER.has(t.category) ? { ...t, category: NEUTRAL_CATEGORY } : { ...t }
-    origin.set(copy, t)
-    return copy
-  })
-  const { refunds, netted } = excludeRefunded(copies)
+  // D4. Only spend and income rows are offered, so the matcher's own
+  // exclusions (own moves, moves into savings, cash surplus) find nothing
+  // more to remove; it pairs by what a row did, never by its category.
+  const { refunds, netted } = excludeRefunded([...spend, ...income], { liquidIds: liquid, cashIds: cash })
   if (refunds.length > 0) {
     const dropped = new Set()
     for (const { debit, credit } of refunds) {
-      dropped.add(origin.get(debit))
-      dropped.add(origin.get(credit))
+      dropped.add(debit)
+      dropped.add(credit)
     }
     spend = spend.filter((t) => !dropped.has(t))
     income = income.filter((t) => !dropped.has(t))
