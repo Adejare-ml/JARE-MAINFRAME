@@ -342,14 +342,44 @@ Two guards keep the ledger clean:
 ### Refunds and the month in review
 
 A reversed charge comes back as a credit for the same amount on the same
-wallet. Budget pairs such a credit with its charge (same wallet, equal
-amount, within 14 days, and either the narration says refund/reversal or
-the two share a payee word; `src/lib/refunds.js`) and leaves both out of
-the month's spending and income. The "Month in review" card on Budget
-states the viewed month against the one before it in computed sentences
-(spent, income and what stayed, the biggest line, the category that moved
-most, envelopes over budget, savings, refunds netted); on the current
-month it shows last month's for the first week.
+wallet. Every surface pairs such a credit with its charge (same wallet,
+equal amount, within 14 days, and either the narration says refund/reversal
+or the two share a payee word; `src/lib/refunds.js`) and leaves both out of
+the month's spending and income. The Routine files refunds as `Cash
+Received`, so the matcher decides by what a row did, not its category: an
+own-wallet move (a debit and a credit of the same amount on two of your
+wallets, a day apart) is never a refund, nor is a move into savings or the
+evening cash check's surplus. The "Month in review" card on Budget states
+the viewed month against the one before it in computed sentences (spent,
+income and what stayed, the biggest line, the category that moved most,
+envelopes over budget, savings, refunds netted); on the current month it
+shows last month's for the first week.
+
+### One money truth
+
+"Safe to spend", "spent this month", "income this month" and "net worth"
+are worked out once, in `src/lib/position.js` (`monthPosition`), and Daily
+HQ, Budget, the week review and Ask (through `askContext` in
+`src/lib/nlQuery.js`, which the ask-question function imports) all show
+what it returns. `tests/moneyTruth.parity.test.js` holds them to it.
+
+- Rows: the month and the 14 days before it, refunds netted, own-wallet
+  moves paired (`pairOwnMoves` in `src/lib/summary.js`, the forecast's own
+  pairing).
+- Income: credits on bank, mobile and cash wallets, plus a salary or any
+  other credit the Routine files as `Cash Received` on a bank or mobile
+  wallet when no own-wallet debit pairs with it. A paired move is neither
+  income nor spending.
+- Safe to spend: the liquid balance, minus what is still to save on this
+  period's savings goals (daily, weekly and monthly; a generated child goal
+  is not counted beside its parent), held to what the month's budget has
+  left. Tap the figure on Daily HQ or Budget for the working.
+- Net worth: every active wallet. Net position, under it on Budget: net
+  worth less what you owe, plus what you are owed and what you have paid
+  into an ajo or esusu round (those contributions are savings you still
+  own). Since 057 the daily snapshot stores both; `total_balance` keeps its
+  meaning. The manual fallback `scripts/snapshot-net-worth.mjs` writes
+  `total_balance` only.
 
 ## When something stops working
 
