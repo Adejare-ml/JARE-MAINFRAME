@@ -39,13 +39,14 @@ describe('before one money truth', () => {
     expect(safeToSpend({ liquidBalance, spent: 197500, budgetTarget: BUDGET_TARGET, committedGoals: committed })).toBe(52500)
   })
 
-  it('Budget: refund netting skips the Cash Received refund, and no goals are subtracted', () => {
+  it('Budget: the Cash Received refund is netted now, and no goals are subtracted', () => {
+    // Before refunds.js paired by what a row did: netted 0, spent 197,500.
     const { rows, netted } = excludeRefunded(month)
-    expect(netted).toBe(0)
+    expect(netted).toBe(15000)
     const s = summarizeMonth(rows, liquidIds)
-    expect(s.spent).toBe(197500)
+    expect(s.spent).toBe(182500)
     expect(s.income).toBe(0)
-    expect(safeToSpend({ liquidBalance, spent: s.spent, budgetTarget: BUDGET_TARGET })).toBe(52500)
+    expect(safeToSpend({ liquidBalance, spent: s.spent, budgetTarget: BUDGET_TARGET })).toBe(67500)
   })
 
   it('week review: raw rows, the move to OPay counted as spending', () => {
