@@ -27,6 +27,18 @@ describe('railState', () => {
     expect(s.text).toBe('Ledger stale 2d')
   })
 
+  it('says in plain words when the database is behind the app', () => {
+    const rows = [run('claude-audit', at(9, 14))]
+    const s = railState({ available: true, loading: false, offline: false, rows, behind: ['057_net_position.sql'], now })
+    expect(s.status).toBe('attention')
+    expect(s.text).toBe('Database behind: 057_net_position')
+    // A failing job still wins: red outranks amber.
+    const failing = railState({ available: true, loading: false, offline: false, rows: [run('claude-audit', at(9), false, 'boom')], behind: ['057_net_position.sql'], now })
+    expect(failing.text).toBe('Audit failing')
+    // Nothing behind: the usual healthy rail.
+    expect(railState({ available: true, loading: false, offline: false, rows, behind: [], now }).text).toBe('Ledger 09:14')
+  })
+
   it('names a failing audit plainly', () => {
     const s = railState({ available: true, loading: false, offline: false, rows: [run('claude-audit', at(9), false, 'boom')], now })
     expect(s.status).toBe('failing')

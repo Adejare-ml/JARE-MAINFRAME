@@ -76,6 +76,7 @@ export const EXPORT_TABLES = [
 export const EXPORT_EXCLUDED = {
   integrations: 'holds the Google token; a backup that leaks a credential is worse than an incomplete one',
   push_subscriptions: 'endpoint, p256dh and auth are the device\'s push credentials; a phone re-subscribes in one tap',
+  jare_migrations: 'which migration files the database has (056): a fact about the schema, not the owner\'s data, and closed to the browser',
 }
 
 /** PostgREST answers at most this many rows per request, whatever you ask. */

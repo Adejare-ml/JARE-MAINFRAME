@@ -5,6 +5,7 @@
  */
 import { summarizeRuns, overallStatus, STATUS } from './health.js'
 import { formatRailTime, shortAge } from './formatters.js'
+import { behindText } from './schema.js'
 
 /** Short plain names for the rail and the sidebar's job list. */
 export const JOB_SHORT_NAMES = {
@@ -32,11 +33,13 @@ const PRIMARY_JOB = 'claude-audit'
  * @param {boolean} input.loading - first fetch not back yet
  * @param {boolean} input.offline - navigator.onLine false, or the fetch failed
  * @param {Array} input.rows - sync_runs rows
+ * @param {string[]} [input.behind] - migration files the database lacks
+ *   (schema.js pendingMigrations); shown in plain words after a failing job
  * @param {Date} [input.now]
  * @returns {{show: boolean, status: string|null, text: string, jobs: Array}}
  *   show false means wordmark only (not migrated)
  */
-export function railState({ available, loading, offline, rows = [], now = new Date() }) {
+export function railState({ available, loading, offline, rows = [], behind = [], now = new Date() }) {
   if (!available) return { show: false, status: null, text: '', jobs: [] }
   if (loading) return { show: true, status: 'loading', text: '', jobs: [] }
 
@@ -57,6 +60,11 @@ export function railState({ available, loading, offline, rows = [], now = new Da
     const text = worst?.id === PRIMARY_JOB ? 'Audit failing' : `${shortName(worst)} failing`
     return { show: true, status: 'failing', text, jobs }
   }
+  // The app is ahead of the database: some fields are hidden and a fix may
+  // not have arrived. Amber, and above a stale job, because it says what
+  // to do rather than only that something is late.
+  const lag = behindText(behind)
+  if (lag) return { show: true, status: 'attention', text: lag, jobs }
   if (overall === STATUS.STALE) {
     const worst = jobs.find((j) => j.status === STATUS.STALE)
     return { show: true, status: 'stale', text: `${shortName(worst)} stale ${shortAge(worst?.lastRun?.finished_at, now)}`, jobs }
