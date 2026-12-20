@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { TOPIC_LIMITS, cleanTopic, topicKey, checkTopic } from '../src/lib/learn/topic.js'
 import { parseIsoDuration, formatDuration } from '../src/lib/learn/duration.js'
-import { CACHE_DAYS, isFresh } from '../src/lib/learn/cache.js'
+import { CACHE_DAYS, isFresh, resultFromRow, rowFromResult, LEARN_COLUMNS } from '../src/lib/learn/cache.js'
 
 describe('cleanTopic', () => {
   it('collapses whitespace and trims', () => {
@@ -80,5 +80,37 @@ describe('isFresh', () => {
   it('treats a missing or broken date as stale', () => {
     expect(isFresh(null, now)).toBe(false)
     expect(isFresh('not a date', now)).toBe(false)
+  })
+})
+
+describe('rowFromResult and resultFromRow', () => {
+  const result = {
+    topic: 'KV cache',
+    key: 'kv cache',
+    explanation: { title: 'KV cache' },
+    videos: { source: 'search', items: [], searches: [], note: 'n' },
+    provider: 'nvidia',
+    model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+  }
+  it('stores what the function answered, under the column names of 059', () => {
+    expect(rowFromResult(result, 'owner-id')).toEqual({
+      user_id: 'owner-id',
+      topic: 'KV cache',
+      topic_key: 'kv cache',
+      explanation: { title: 'KV cache' },
+      videos: result.videos,
+      explanation_source: 'nvidia',
+      video_source: 'search',
+      model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+    })
+  })
+  it('reads a stored row back as the same result, marked cached', () => {
+    const row = { ...rowFromResult(result, 'owner-id'), id: 'r1', created_at: '2026-12-01T00:00:00Z' }
+    expect(resultFromRow(row)).toEqual({ ...result, cached: true, createdAt: '2026-12-01T00:00:00Z' })
+    for (const col of LEARN_COLUMNS.split(', ')) expect(Object.keys(row)).toContain(col)
+  })
+  it('answers null for a row that cannot be shown', () => {
+    expect(resultFromRow(null)).toBeNull()
+    expect(resultFromRow({ topic: 'x', explanation: null })).toBeNull()
   })
 })

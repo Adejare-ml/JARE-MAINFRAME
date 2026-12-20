@@ -16,3 +16,35 @@ export function isFresh(createdAt, now = new Date()) {
   if (!Number.isFinite(t)) return false
   return now.getTime() - t < CACHE_DAYS * DAY_MS
 }
+
+/** The columns the page and the function read (migration 059). */
+export const LEARN_COLUMNS = 'id, topic, topic_key, explanation, videos, explanation_source, video_source, model, created_at'
+
+/** The learning_topics row for a result the function produced. */
+export function rowFromResult(result, userId) {
+  return {
+    user_id: userId,
+    topic: result.topic,
+    topic_key: result.key,
+    explanation: result.explanation,
+    videos: result.videos,
+    explanation_source: result.provider,
+    video_source: result.videos?.source === 'youtube' ? 'youtube' : 'search',
+    model: result.model ?? null,
+  }
+}
+
+/** A stored row as the result the page renders, or null when it cannot be shown. */
+export function resultFromRow(row) {
+  if (!row || !row.explanation || typeof row.explanation !== 'object') return null
+  return {
+    topic: row.topic,
+    key: row.topic_key,
+    explanation: row.explanation,
+    videos: row.videos && typeof row.videos === 'object' ? row.videos : { source: 'search', items: [], searches: [], note: null },
+    provider: row.explanation_source,
+    model: row.model ?? null,
+    cached: true,
+    createdAt: row.created_at ?? null,
+  }
+}
