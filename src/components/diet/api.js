@@ -18,6 +18,8 @@ import { sumNutrition } from '../../lib/diet/nutrition'
 import { buildLibrary, priceItems } from '../../lib/diet/library'
 import { mealVerdict } from '../../lib/diet/verdict'
 import { localDay, addDays } from '../../lib/diet/totals'
+import { withRetry } from '../../lib/diet/retry'
+import { analyzeOutcome, settlePhotoAttempt, photoClientId, photoOwner, isAttemptMeal, rememberAttempt, forgetAttempt, verdictPatch } from '../../lib/diet/photoAttempt'
 
 export { buildLibrary, priceItems }
 
@@ -60,8 +62,23 @@ export async function loadLibrary() {
  * @param {object|null} args.settings
  * @param {Array} args.todayLogs - meal_logs already logged that day
  * @param {string|null} [args.savedMealId]
+ * @param {string} [args.clientId] - the attempt's id, held by the caller so a
+ *   second try of the same meal reuses it (src/lib/diet/retry.js). Minted
+ *   here only for a caller that holds none; even then every retry below
+ *   uses that one id.
+ * @param {Function} [args.onRetry] - ({attempt, of}) before each retry, for
+ *   a visible "trying again" state
+ *
+ * Retries a dropped connection up to twice (withRetry). That is safe
+ * because log_diet_meal is idempotent by client id: 048 puts a unique index
+ * on meal_logs (user_id, client_id) and the function inserts with
+ * `on conflict (user_id, client_id) do nothing`, then returns the existing
+ * row with inserted: false (051 kept this). A retry after a reply that was
+ * lost gets the first meal back, marked `duplicate`, and logs nothing.
+ * Added Dec 2026; until then each call minted its own id.
  */
-export async function logMeal({ items, slot, source, at = new Date(), settings, todayLogs = [], savedMealId = null, rawText = null }) {
+export async function logMeal({ items, slot, source, at = new Date(), settings, todayLogs = [], savedMealId = null, rawText = null, clientId = null, onRetry, sleep }) {
+  const id = clientId || crypto.randomUUID()
   const totals = sumNutrition(items)
   const v = mealVerdict({ settings, slot, meal: totals, earlier: todayLogs })
   // Phase 2: every item also carries what the parser said about it
@@ -79,23 +96,27 @@ export async function logMeal({ items, slot, source, at = new Date(), settings, 
     if (i.food_id) return { food_id: i.food_id, grams: i.grams, name: i.name, ...extra(i) }
     return { name: i.name, grams: i.grams, kcal: i.kcal, protein_g: i.protein_g, carbs_g: i.carbs_g, fat_g: i.fat_g, ...extra(i) }
   })
-  const { data, error } = await supabase.rpc('log_diet_meal', {
-    p_client_id: crypto.randomUUID(),
-    p_meal: {
-      eaten_at: at.toISOString(),
-      eaten_on: localDay(at),
-      meal_slot: slot,
-      source,
-      status: 'confirmed',
-      verdict: v.verdict,
-      reason: v.reason,
-      saved_meal_id: savedMealId,
-      raw_text: rawText,
-    },
-    p_items: payload,
-  })
-  if (error) throw error
-  return { ...data, verdict: v.verdict, reason: v.reason }
+  const call = async () => {
+    const { data, error, status } = await supabase.rpc('log_diet_meal', {
+      p_client_id: id,
+      p_meal: {
+        eaten_at: at.toISOString(),
+        eaten_on: localDay(at),
+        meal_slot: slot,
+        source,
+        status: 'confirmed',
+        verdict: v.verdict,
+        reason: v.reason,
+        saved_meal_id: savedMealId,
+        raw_text: rawText,
+      },
+      p_items: payload,
+    })
+    if (error) throw Object.assign(new Error(error.message || 'could not log the meal'), { code: error.code, status, details: error.details })
+    return data
+  }
+  const data = await withRetry(call, { onRetry, sleep })
+  return { ...data, verdict: v.verdict, reason: v.reason, clientId: id, duplicate: data?.inserted === false }
 }
 
 /** One day's meals with their items, oldest first. */
@@ -191,15 +212,143 @@ export async function uploadPhoto(prepared) {
   return path
 }
 
-/** Ask diet-photo to read the photo. Logs it as an 'auto' meal on success. */
+/**
+ * Ask diet-photo to read the photo; it logs and seals the meal on success.
+ * Never throws. `outcome` (src/lib/diet/photoAttempt.js analyzeOutcome)
+ * says what the answer proves: a dropped connection is 'unknown', not
+ * "nothing was logged", because the function may have finished anyway.
+ */
 export async function analyzePhoto({ path, small, note = '' }) {
   const localTime = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Lagos', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date())
-  const { data, error } = await supabase.functions.invoke('diet-photo', { body: { action: 'analyze', photo_path: path, small_image: small, note, localTime } })
+  let res
+  try {
+    res = await supabase.functions.invoke('diet-photo', { body: { action: 'analyze', photo_path: path, small_image: small, note, localTime } })
+  } catch (err) {
+    res = { data: null, error: err }
+  }
+  const { data, error } = res
+  const outcome = analyzeOutcome({ data, error })
   if (error) {
     const status = error.context?.status
-    return { ok: false, reason: status === 404 ? 'the diet-photo function is not deployed yet' : error.message || 'could not reach the photo service' }
+    return { ok: false, outcome, reason: status === 404 ? 'the diet-photo function is not deployed yet' : error.message || 'could not reach the photo service' }
   }
-  return data?.ok ? data : { ok: false, reason: data?.reason || 'the photo service gave no answer', models: data?.models }
+  return data?.ok ? { ...data, outcome } : { ok: false, outcome, reason: data?.reason || 'the photo service gave no answer', models: data?.models }
+}
+
+/**
+ * The meal diet-photo logged for this photo, or null: looked up by the
+ * client id it logs under (photo-<file name>), in the folder owner's rows
+ * only, and checked to be this photo's meal (isAttemptMeal), so another
+ * attempt's meal is never taken for this one. Throws when it cannot ask.
+ */
+export async function findPhotoMeal(path) {
+  const owner = photoOwner(path)
+  const clientId = photoClientId(path)
+  if (!owner || !clientId) return null
+  const { data, error } = await supabase
+    .from('meal_logs')
+    .select(`${MEAL_LOG_COLUMNS}, meal_items(${MEAL_ITEM_COLUMNS})`)
+    .eq('user_id', owner)
+    .eq('client_id', clientId)
+    .eq('source', 'photo')
+    .maybeSingle()
+  if (error) throw new Error(error.message || 'could not check the log')
+  return isAttemptMeal(data, path) ? data : null
+}
+
+// Photos whose read was sent and not yet settled, kept on this phone so a
+// read the sheet never saw finish (closed with the X, app killed, signal
+// lost) is settled the next time Diet opens. Not a queue: nothing here is
+// ever sent again; it only says which meals to look up. Storage can be
+// missing or refuse (private window), so every access is guarded.
+const ATTEMPTS_KEY = 'jare.diet.photoReads'
+const inFlight = new Set()
+
+function readAttempts() {
+  try {
+    return JSON.parse(localStorage.getItem(ATTEMPTS_KEY) || '[]')
+  } catch {
+    return []
+  }
+}
+
+function writeAttempts(list) {
+  try {
+    if (list.length) localStorage.setItem(ATTEMPTS_KEY, JSON.stringify(list))
+    else localStorage.removeItem(ATTEMPTS_KEY)
+  } catch {
+    // Without storage, a read that is abandoned is settled only by its own sheet.
+  }
+}
+
+/** Mark a photo as being read, before diet-photo is asked. */
+export function beginPhotoRead(path, startedAt = Date.now()) {
+  inFlight.add(path)
+  writeAttempts(rememberAttempt(readAttempts(), path, startedAt))
+}
+
+/**
+ * Settle a photo after its read (or on a later open): look the meal up
+ * before anything is deleted, never delete the photo of a logged meal, and
+ * keep an unsettled photo until the function cannot still be running.
+ */
+export async function settlePhoto({ path, startedAt, outcome, mealId = null, reason = null }) {
+  const settled = await settlePhotoAttempt({
+    path,
+    startedAt,
+    outcome,
+    mealId,
+    reason,
+    find: findPhotoMeal,
+    discardPhoto: (p) => discardPhotoMeal({ photo_path: p }).catch(() => {}),
+  })
+  inFlight.delete(path)
+  if (settled.state !== 'unknown') writeAttempts(forgetAttempt(readAttempts(), path))
+  return settled
+}
+
+/**
+ * What a logged photo meal may still be missing when the sheet never saw
+ * the answer: the photo path (diet-photo stores it just after logging) and
+ * the verdict (written by diet-photo since Dec 2026; a meal logged by an
+ * older deploy has none). Both change no calorie, so 054 lets the owner's
+ * role write them. Then the coach, in the background.
+ */
+export async function afterPhotoLogged({ path, meal = null, settings, coach = false }) {
+  const row = meal ?? (await findPhotoMeal(path).catch(() => null))
+  if (!row) return null
+  const patch = {}
+  if (!row.photo_path) patch.photo_path = path
+  if (!row.verdict) {
+    const day = await loadDay(row.eaten_on).catch(() => [])
+    Object.assign(patch, verdictPatch(row, day, settings) || {})
+  }
+  if (Object.keys(patch).length) await supabase.from('meal_logs').update(patch).eq('id', row.id)
+  if (coach) coachMeal(row.id)
+  return { ...row, ...patch }
+}
+
+/**
+ * Settle every photo read this phone sent and never saw the end of (not one
+ * still in flight on this page). Returns the meals that turned out to be
+ * logged, each finished with afterPhotoLogged.
+ */
+let recovering = null
+export function recoverPhotoReads(opts = {}) {
+  // One pass at a time: the Diet page, the Daily HQ card and a return to the
+  // app can all ask at once, and each found meal must be finished once.
+  if (!recovering) recovering = recoverOnce(opts).finally(() => (recovering = null))
+  return recovering
+}
+
+async function recoverOnce({ settings, coach = false }) {
+  const found = []
+  for (const a of readAttempts()) {
+    if (inFlight.has(a.path)) continue
+    const settled = await settlePhoto({ path: a.path, startedAt: a.startedAt, outcome: 'unknown' })
+    if (settled.state === 'logged') found.push(await afterPhotoLogged({ path: a.path, meal: settled.meal, settings, coach }))
+  }
+  return found.filter(Boolean)
 }
 
 /**
@@ -227,7 +376,9 @@ export function isSealedPhotoMeal(meal) {
 /**
  * Throw away the photo of a reading that logged nothing (no food, or no
  * model answered). A logged photo meal cannot be deleted (054); the id
- * path is kept for a meal the old flow left at 'auto'.
+ * path is kept for a meal the old flow left at 'auto'. Since Dec 2026 the
+ * photo flow calls this only through settlePhoto, after the meal was looked
+ * up and not found.
  */
 export async function discardPhotoMeal({ id, photo_path }) {
   if (id) {
