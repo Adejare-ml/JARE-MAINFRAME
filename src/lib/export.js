@@ -64,6 +64,9 @@ export const EXPORT_TABLES = [
   { name: 'pantry_events', order: 'created_at' },
   // Every model's answer for each photo meal (052), Diet module Phase 3.
   { name: 'meal_estimates', order: 'created_at' },
+  // Topics asked on the Learn page, with the explanation and the videos
+  // found (059). Cheap to keep, and a restore spares the model calls.
+  { name: 'learning_topics', order: 'created_at' },
 ]
 
 /**

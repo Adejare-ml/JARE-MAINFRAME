@@ -189,6 +189,10 @@ export const GATED_COLUMNS = {
   // 053 costs the coach's verdict and "What should I eat next?" a notice;
   // the verdict computed in code is still shown.
   'meal_logs.coach': '053_diet_coach.sql',
+  // The Learn page's recent topics and 30-day cache (059). A database
+  // behind it costs the recent list only: the learn function still answers,
+  // it just cannot remember. Read by src/pages/Learn.jsx.
+  'learning_topics.topic_key': '059_learning.sql',
 }
 
 /**
