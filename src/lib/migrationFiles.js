@@ -62,4 +62,5 @@ export const MIGRATION_FILES = [
   '057_net_position.sql',
   '058_year_recaps.sql',
   '059_learning.sql',
+  '060_learning_gemini.sql',
 ]

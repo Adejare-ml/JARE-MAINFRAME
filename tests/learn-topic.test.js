@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { TOPIC_LIMITS, cleanTopic, topicKey, checkTopic } from '../src/lib/learn/topic.js'
 import { parseIsoDuration, formatDuration } from '../src/lib/learn/duration.js'
-import { CACHE_DAYS, isFresh, resultFromRow, rowFromResult, LEARN_COLUMNS } from '../src/lib/learn/cache.js'
+import { CACHE_DAYS, isFresh, resultFromRow, rowFromResult, rowBefore060, LEARN_COLUMNS } from '../src/lib/learn/cache.js'
 
 describe('cleanTopic', () => {
   it('collapses whitespace and trims', () => {
@@ -112,5 +112,30 @@ describe('rowFromResult and resultFromRow', () => {
   it('answers null for a row that cannot be shown', () => {
     expect(resultFromRow(null)).toBeNull()
     expect(resultFromRow({ topic: 'x', explanation: null })).toBeNull()
+  })
+  it('names the video source: youtube, gemini (060), or search for anything else', () => {
+    const source = (s) => rowFromResult({ ...result, videos: { ...result.videos, source: s } }, 'o').video_source
+    expect(source('youtube')).toBe('youtube')
+    expect(source('gemini')).toBe('gemini')
+    expect(source('search')).toBe('search')
+    expect(source('made up')).toBe('search')
+    expect(rowFromResult({ ...result, videos: null }, 'o').video_source).toBe('search')
+  })
+})
+
+describe('rowBefore060', () => {
+  const row = { topic_key: 'kv cache', video_source: 'gemini', videos: { source: 'gemini', items: [{ id: 'PL1' }], note: 'Found with Gemini search, checked on YouTube.' } }
+  const refused = { code: '23514', message: 'new row for relation "learning_topics" violates check constraint "learning_topics_ok"' }
+
+  it('stores a Gemini row as search when a database behind 060 refuses it, keeping the panel as it was', () => {
+    expect(rowBefore060(row, refused)).toEqual({ ...row, video_source: 'search' })
+    expect(rowBefore060(row, refused).videos).toBe(row.videos)
+  })
+
+  it('answers null (no second try) for any other error or row', () => {
+    expect(rowBefore060(row, { code: '42501', message: 'permission denied' })).toBeNull()
+    expect(rowBefore060(row, null)).toBeNull()
+    expect(rowBefore060({ ...row, video_source: 'youtube' }, refused)).toBeNull()
+    expect(rowBefore060({ ...row, video_source: 'search' }, refused)).toBeNull()
   })
 })

@@ -20,6 +20,9 @@ export function isFresh(createdAt, now = new Date()) {
 /** The columns the page and the function read (migration 059). */
 export const LEARN_COLUMNS = 'id, topic, topic_key, explanation, videos, explanation_source, video_source, model, created_at'
 
+/** learning_topics.video_source values: 059 allows youtube and search; 060 adds gemini. */
+export const VIDEO_SOURCES = Object.freeze(['youtube', 'gemini', 'search'])
+
 /** The learning_topics row for a result the function produced. */
 export function rowFromResult(result, userId) {
   return {
@@ -29,7 +32,7 @@ export function rowFromResult(result, userId) {
     explanation: result.explanation,
     videos: result.videos,
     explanation_source: result.provider,
-    video_source: result.videos?.source === 'youtube' ? 'youtube' : 'search',
+    video_source: VIDEO_SOURCES.includes(result.videos?.source) ? result.videos.source : 'search',
     model: result.model ?? null,
   }
 }
@@ -47,4 +50,16 @@ export function resultFromRow(row) {
     cached: true,
     createdAt: row.created_at ?? null,
   }
+}
+
+/**
+ * The row to try once more when a database behind migration 060 refuses a
+ * Gemini row (check_violation, 23514: 059 allows only youtube and search):
+ * the same row stored as 'search'. The videos panel itself is unchanged, so
+ * a cached answer still says it was found with Gemini and checked on
+ * YouTube. Null for any other error, which the caller logs and moves on.
+ */
+export function rowBefore060(row, error) {
+  if (!error || error.code !== '23514' || row?.video_source !== 'gemini') return null
+  return { ...row, video_source: 'search' }
 }
