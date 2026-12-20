@@ -189,6 +189,11 @@ export const GATED_COLUMNS = {
   // 053 costs the coach's verdict and "What should I eat next?" a notice;
   // the verdict computed in code is still shown.
   'meal_logs.coach': '053_diet_coach.sql',
+  // The Year in review's stored sentences (058). The panel works its
+  // figures out from the ledger, so a database behind 058 costs only the
+  // few sentences under them.
+  'year_recaps.year': '058_year_recaps.sql',
+  'year_recaps.sentences': '058_year_recaps.sql',
 }
 
 /**

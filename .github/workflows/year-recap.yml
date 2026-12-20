@@ -1,0 +1,107 @@
+name: Year Recap
+
+# The Year in review, once a year (scripts/year-recap.mjs): everything from
+# 1 January to 20 December, a few grounded sentences, stored in year_recaps
+# (058) and sent as one push to the devices subscribed under Settings ->
+# Reminders. A model that does not answer costs only the phrasing: the
+# figures and the computed sentences are stored anyway and the run passes.
+on:
+  schedule:
+    # 06:41 Lagos on 20 December = 05:41 UTC, before the day starts. Off the
+    # top of the hour, which GitHub sometimes delays or drops; a public
+    # repository's schedule can also start hours late, which a once-a-year
+    # recap tolerates.
+    - cron: '41 5 20 12 *'
+  workflow_dispatch:   # manual trigger button
+    inputs:
+      dry_run:
+        description: 'Read and draft without storing or sending anything'
+        type: boolean
+        default: false
+      today:
+        description: 'Recap as of this Lagos date (YYYY-MM-DD); blank for today. In January it recaps last year whole.'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  issues: write    # so a failed run can tell someone
+
+jobs:
+  recap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: npm ci
+      - name: Recap the year
+        run: node scripts/year-recap.mjs
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          OWNER_USER_ID: ${{ secrets.OWNER_USER_ID }}
+          # The same providers and fallback order as the weekly recap
+          # (scripts/llm.mjs): Ollama, then NVIDIA, then Claude.
+          OLLAMA_API_KEY: ${{ secrets.OLLAMA_KEY || secrets.OLLAMA_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_KEY || secrets.NVIDIA_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OLLAMA_BASE_URL: ${{ vars.OLLAMA_BASE_URL }}
+          OLLAMA_MODEL: ${{ vars.OLLAMA_MODEL }}
+          NVIDIA_BASE_URL: ${{ vars.NVIDIA_BASE_URL }}
+          NVIDIA_MODEL: ${{ vars.NVIDIA_MODEL }}
+          VAPID_PUBLIC_KEY: ${{ secrets.VAPID_PUBLIC_KEY }}
+          VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
+          VAPID_SUBJECT: ${{ vars.VAPID_SUBJECT }}
+          YEAR_RECAP_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
+          YEAR_RECAP_TODAY: ${{ github.event_name == 'workflow_dispatch' && inputs.today || '' }}
+
+      - name: Report failure
+        if: failure()
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const title = 'Year recap is failing'
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`
+            const body = [
+              `The Year in review failed at ${new Date().toISOString()}.`,
+              '',
+              `Run: ${runUrl}`,
+              '',
+              'Common causes, most likely first:',
+              '- `supabase/migrations/058_year_recaps.sql` has not been applied.',
+              '- A missing or expired SUPABASE_SERVICE_KEY.',
+              '',
+              'A model that did not answer is not a cause: the run stores the',
+              'computed sentences instead. The panel on Daily HQ and Budget works',
+              'its figures out from the ledger, so nothing is lost meanwhile;',
+              'run the workflow again by hand once it is fixed.',
+            ].join('\n')
+
+            const existing = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'all',
+              labels: 'sync-failure',
+              per_page: 100,
+            })
+
+            const open = existing.data.find(i => i.title === title)
+            if (open) {
+              if (open.state === 'closed') {
+                await github.rest.issues.update({
+                  owner: context.repo.owner, repo: context.repo.repo,
+                  issue_number: open.number, state: 'open',
+                })
+              }
+              await github.rest.issues.createComment({
+                owner: context.repo.owner, repo: context.repo.repo,
+                issue_number: open.number, body,
+              })
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner, repo: context.repo.repo,
+                title, body, labels: ['sync-failure'],
+              })
+            }

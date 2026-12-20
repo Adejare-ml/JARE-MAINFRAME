@@ -35,6 +35,8 @@ export const EXPORT_TABLES = [
   { name: 'category_corrections', order: 'created_at' },
   { name: 'wallet_snapshots', order: 'snapshot_date' },
   { name: 'week_recaps', order: 'week_start' },
+  // The Year in review's sentences and the figures they came from (058).
+  { name: 'year_recaps', order: 'year' },
   { name: 'day_briefs', order: 'brief_date' },
   { name: 'knowledge_gaps', order: 'created_at' },
   { name: 'user_settings', order: 'key' },

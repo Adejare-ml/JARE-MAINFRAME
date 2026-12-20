@@ -11,6 +11,8 @@ import { monthPosition, countableRows, positionFrom, DEFAULT_BUDGET_TARGET } fro
 import { legacyFigures, changedFigures } from '../lib/moneyNote'
 import SafeToSpendWorking from '../components/money/SafeToSpendWorking'
 import MoneyChangeNote from '../components/money/MoneyChangeNote'
+import YearReview from '../components/money/YearReview'
+import { showOnDailyHQ } from '../lib/yearRecap'
 import { upcomingDebts, paidTotals } from '../lib/debts'
 import { generateTasks } from '../lib/generateTasks'
 import { isTaskDone, GENERATED_SLOT_BASE, REPO_METRIC, staleGoals, STALE_GOAL_DAYS } from '../lib/planning'
@@ -551,6 +553,7 @@ export default function DailyHQ() {
   const summaryOptions = { incomeWalletIds: sets.incomeWalletIds, ownMoves: counted.ownMoves }
   const yesterdayTransactions = counted.rows.filter((t) => t.transaction_date === yesterdayDate)
   const todayTransactions = recentRows.filter((t) => t.transaction_date === todayDate)
+  const yearShown = showOnDailyHQ(todayDate)
 
   // The goals query returns both cadences; split them once here rather than
   // filtering by period at four call sites.
@@ -845,6 +848,10 @@ export default function DailyHQ() {
                 </ListRows>
               )}
             </Panel>
+
+            {/* From 20 December to 31 January: the year that is ending, or
+                has just ended, from 1 January (src/lib/yearRecap.js). */}
+            {yearShown && <YearReview year={yearShown.year} through={yearShown.through} defaultOpen />}
 
             {/* What today already has in it. */}
             <DayBrief brief={dayBrief} />

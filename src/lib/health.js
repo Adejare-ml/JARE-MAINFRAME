@@ -153,6 +153,10 @@ export const JOBS = [
   // migration lands on main, so it is never stale; a failed apply is red.
   // "Never run" until the owner adds the DATABASE_URL secret.
   { id: 'migrate', label: 'Database migrations', staleAfterHours: Infinity },
+  // The Year in review (year-recap.yml, scripts/year-recap.mjs): once a
+  // year on 20 December, so like the migrator it is never stale; a failed
+  // run is red until it is run again by hand.
+  { id: 'year-recap', label: 'Year in review', staleAfterHours: Infinity },
 ]
 
 /**

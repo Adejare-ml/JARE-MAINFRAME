@@ -206,6 +206,7 @@ function buildTables(scenario) {
     repairs: [],
     recaps: [],
     week_recaps: [],
+    year_recaps: [],
     meals: [],
     integrations: [],
   }

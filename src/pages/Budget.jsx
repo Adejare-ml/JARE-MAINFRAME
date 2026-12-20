@@ -16,6 +16,7 @@ import { monthPosition, countableRows, netPosition, positionFrom, DEFAULT_BUDGET
 import { legacyFigures, changedFigures } from '../lib/moneyNote'
 import SafeToSpendWorking from '../components/money/SafeToSpendWorking'
 import MoneyChangeNote from '../components/money/MoneyChangeNote'
+import YearReview from '../components/money/YearReview'
 import { hasColumn } from '../lib/schema'
 import { buildMonthRecap } from '../lib/monthRecap'
 import Icon from '../components/ui/Icon'
@@ -554,6 +555,10 @@ export default function Budget() {
         budgetByCategory={budgetByCategory}
         averageByCategory={averageByCategory}
       />
+
+      {/* The current year from 1 January, read only when opened
+          (src/components/money/YearReview.jsx). */}
+      <YearReview year={Number(todayDate.slice(0, 4))} through={todayDate} />
 
       {/* Last 5 Transactions */}
       <Panel
