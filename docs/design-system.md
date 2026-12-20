@@ -134,7 +134,7 @@ There is no free pattern argument. A haptic decorates an action that already has
 
 ## Navigation
 
-`src/lib/nav.js` is the one list. On a phone the bottom bar has five slots and no more: Daily HQ, Budget, Ledger, Goals, and More. More opens a sheet with every page that has no slot of its own, in this order: Diet, Debts, Projects, Repairs, Settings. `moreItems()` is the source for that sheet and `bottomNavItems()` for the four links; `desktopOnly` on an item means "reached through More on a phone". The sidebar lists everything. A new page gets a row in More by being added to `NAV_ITEMS` with `desktopOnly: true`; it does not get a sixth slot.
+`src/lib/nav.js` is the one list. On a phone the bottom bar has five slots and no more: Daily HQ, Budget, Ledger, Goals, and More. More opens a sheet with every page that has no slot of its own, in this order: Diet, Learn, Debts, Projects, Repairs, Settings. `moreItems()` is the source for that sheet and `bottomNavItems()` for the four links; `desktopOnly` on an item means "reached through More on a phone". The sidebar lists everything. A new page gets a row in More by being added to `NAV_ITEMS` with `desktopOnly: true`; it does not get a sixth slot.
 
 Leave an open sheet for another page through `leaveSheetThen` (`src/lib/sheetNav.js`), not by closing and navigating: the sheet owns a history entry, and consuming it after the router has moved undoes the navigation.
 

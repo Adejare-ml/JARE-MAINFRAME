@@ -40,6 +40,9 @@ export const NAV_ITEMS = [
   // row in More, two taps from anywhere; its card on Daily HQ is the one-tap
   // way in.
   { path: '/diet', label: 'Diet', icon: 'diet', desktopOnly: true, secondary: true },
+  // Learn: a topic in, an explanation and a few short video series out
+  // (README, "Learning"). Second in More, after Diet.
+  { path: '/learn', label: 'Learn', icon: 'book', desktopOnly: true, secondary: true },
   { path: '/ask', label: 'Ask', icon: 'ask', hidden: true },
 ]
 
@@ -56,7 +59,7 @@ export const secondaryItems = () => NAV_ITEMS.filter((i) => !i.hidden && i.secon
 export const MORE_ITEM = Object.freeze({ key: 'more', label: 'More', icon: 'more' })
 
 // The order of the rows in More, most used first.
-const MORE_ORDER = ['/diet', '/debts', '/projects', '/repairs', '/settings']
+const MORE_ORDER = ['/diet', '/learn', '/debts', '/projects', '/repairs', '/settings']
 
 /**
  * The rows of the More sheet: every visible page without a slot of its own

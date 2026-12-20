@@ -26,6 +26,7 @@ const Ask = lazy(() => import('./pages/Ask'))
 // Meals page is no longer imported. Its files stay in the tree for Phase 3,
 // which reuses the capture code. Added for the Diet module, Phase 1.
 const Diet = lazy(() => import('./pages/Diet'))
+const Learn = lazy(() => import('./pages/Learn'))
 // DEV only: every primitive in every state, no sign-in (docs/design-system.md).
 // A literal null in production builds, so the module is never bundled.
 const Kit = import.meta.env.DEV ? lazy(() => import('./dev/Kit')) : null
@@ -102,6 +103,7 @@ function App() {
         <Route path="/ask" element={<Ask />} />
         <Route path="/meals" element={<MealsRedirect />} />
         <Route path="/diet" element={<Diet />} />
+        <Route path="/learn" element={<Learn />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
         </Suspense>
