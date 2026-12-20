@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { toast } from '../../lib/toast'
 import { haptics } from '../../lib/haptics'
 import { scaleItem } from '../../lib/diet/parse'
@@ -8,6 +8,7 @@ import { SLOTS, SLOT_LABELS, slotForHour, localHour } from '../../lib/diet/total
 import { logMeal, applyPantry, coachMeal } from './api'
 import { needsCoach } from '../../lib/diet/coach'
 import { hasColumn } from '../../lib/schema'
+import { holdClientId } from '../../lib/diet/retry'
 import VerdictBadge from './VerdictBadge'
 import { SheetBox } from './parts'
 import Button from '../ui/Button'
@@ -46,6 +47,11 @@ export default function ParsedReview({ entry, text, source, lib, todayLogs = [],
   const [pantry, setPantry] = useState(() => entry.pantry.map((u) => ({ ...u, keep: true })))
   const [slot, setSlot] = useState(entry.meal_slot || slotForHour(localHour()))
   const [busy, setBusy] = useState(false)
+  // Dec 2026: one client id per attempt, so "Looks right" tapped again after
+  // a failure cannot log the meal twice, and a visible "trying again" while
+  // logMeal retries a dropped connection (src/lib/diet/retry.js).
+  const attemptRef = useRef(null)
+  const [retrying, setRetrying] = useState(null)
   const totals = sumNutrition(items)
   const preview = mealVerdict({ settings: lib.settings, slot, meal: totals, earlier: todayLogs })
   const keptPantry = pantry.filter((u) => u.keep)
@@ -85,9 +91,13 @@ export default function ParsedReview({ entry, text, source, lib, todayLogs = [],
       }
       return
     }
+    setRetrying(null)
     try {
       if (items.length > 0) {
+        attemptRef.current = holdClientId(attemptRef.current, JSON.stringify({ items, slot }), () => crypto.randomUUID())
         logged = await logMeal({
+          clientId: attemptRef.current.id,
+          onRetry: setRetrying,
           items,
           slot,
           source,
@@ -117,6 +127,7 @@ export default function ParsedReview({ entry, text, source, lib, todayLogs = [],
       if (logged) onDone?.(logged)
     } finally {
       setBusy(false)
+      setRetrying(null)
     }
   }
 
@@ -221,7 +232,7 @@ export default function ParsedReview({ entry, text, source, lib, todayLogs = [],
           {backLabel}
         </Button>
         <Button onClick={confirm} disabled={nothing} loading={busy}>
-          {busy ? 'Saving…' : 'Looks right'}
+          {busy ? (retrying ? `Weak signal. Trying again, ${retrying.attempt} of ${retrying.of}…` : 'Saving…') : 'Looks right'}
         </Button>
       </div>
     </div>

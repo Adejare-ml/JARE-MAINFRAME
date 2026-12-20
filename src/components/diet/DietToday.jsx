@@ -20,6 +20,7 @@ import TargetReviewCard from './TargetReviewCard'
 import { patternFlag } from '../../lib/diet/coach'
 import { targetReview } from '../../lib/diet/target'
 import { hasColumn } from '../../lib/schema'
+import { isRetryableError } from '../../lib/diet/retry'
 
 /**
  * Today: what is left, one-tap saved meals, and the meals so far.
@@ -32,27 +33,37 @@ import { hasColumn } from '../../lib/schema'
  */
 export default function DietToday({ lib, logs, onChanged, onAdd, onOpenSettings, onPhoto, onCheck, recent = [], latestWeight = null }) {
   const [logging, setLogging] = useState(null)
+  // Dec 2026: a tap on bad signal retries by itself; this says so on the row.
+  const [retrying, setRetrying] = useState(null)
   const [confirmDelete, setConfirmDelete] = useState(null)
   const settings = lib.settings
   const totals = dayTotals(logs)
   const left = remaining(totals, settings)
 
-  const logSaved = async (saved) => {
+  // One client id per tap, kept for the toast's "Try again", so a second try
+  // after a lost reply finds the meal the first one logged instead of
+  // logging it twice (log_diet_meal is idempotent by client id; api.js).
+  const logSaved = async (saved, clientId = crypto.randomUUID()) => {
     setLogging(saved.id)
+    setRetrying(null)
     try {
       const items = priceItems(saved.items, lib)
       if (items.length === 0) throw new Error('This saved meal names foods that no longer exist')
       const slot = saved.meal_slot || slotForHour(localHour())
-      const res = await logMeal({ items, slot, source: 'saved', settings, todayLogs: logs, savedMealId: saved.id })
+      const res = await logMeal({ items, slot, source: 'saved', settings, todayLogs: logs, savedMealId: saved.id, clientId, onRetry: setRetrying })
       haptics.confirm()
       toast.success(`${saved.name}: ${Number(res.kcal).toLocaleString()} kcal`, {
         action: res.id ? { label: 'Undo', onClick: () => remove(res.id, true) } : null,
       })
       onChanged()
     } catch (err) {
-      toast.error('Not logged: ' + (err.message || 'check connection'))
+      toast.error('Not logged: ' + (err.message || 'check connection'), {
+        duration: 8000,
+        action: isRetryableError(err) ? { label: 'Try again', onClick: () => logSaved(saved, clientId) } : null,
+      })
     } finally {
       setLogging(null)
+      setRetrying(null)
     }
   }
 
@@ -141,7 +152,7 @@ export default function DietToday({ lib, logs, onChanged, onAdd, onOpenSettings,
                   onClick={logging != null ? undefined : () => logSaved(s)}
                   label={`Log ${s.name}, ${n.kcal} kcal`}
                   title={logging === s.id ? 'Logging…' : s.name}
-                  subtitle={`${n.kcal.toLocaleString()} kcal · ${n.protein_g} g protein`}
+                  subtitle={logging === s.id && retrying ? `Weak signal. Trying again, ${retrying.attempt} of ${retrying.of}` : `${n.kcal.toLocaleString()} kcal · ${n.protein_g} g protein`}
                   trailing={<Icon name="plus" size={18} className="text-muted" />}
                 />
               )

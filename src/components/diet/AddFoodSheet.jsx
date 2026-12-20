@@ -22,6 +22,7 @@ import ParsedReview from './ParsedReview'
 // Phase 3: a photo, read by Claude and NVIDIA (and the laptop's Ollama later).
 import PhotoFlow from './PhotoFlow'
 import { hasColumn } from '../../lib/schema'
+import { holdClientId, isRetryableError } from '../../lib/diet/retry'
 
 const PORTION_STEPS = [0.5, 1, 1.5, 2]
 
@@ -56,6 +57,11 @@ export default function AddFoodSheet({ isOpen, onClose, lib, todayLogs = [], onL
   const [photo, setPhoto] = useState(null)
   const photosReady = hasColumn('meal_estimates.answer')
   const searchRef = useRef(null)
+  // Dec 2026: one client id per attempt ({id, fingerprint, saved}), so a
+  // second tap of Log after a failure reuses it and cannot log twice; and
+  // the "trying again" state while logMeal retries a dropped connection.
+  const attemptRef = useRef(null)
+  const [retrying, setRetrying] = useState(null)
 
   // A fresh sheet every time it opens: the slot and clock follow the hour.
   useEffect(() => {
@@ -68,6 +74,8 @@ export default function AddFoodSheet({ isOpen, onClose, lib, todayLogs = [], onL
     setPhoto(initialFile ? { file: initialFile } : checkMeal ? { meal: checkMeal } : null)
     setSaveAs(mode === 'save')
     setSaveName('')
+    attemptRef.current = null
+    setRetrying(null)
     setSlot(slotForHour(localHour()))
     setTime(localTime(new Date()))
     const t = setTimeout(() => searchRef.current?.focus(), 50)
@@ -134,14 +142,20 @@ export default function AddFoodSheet({ isOpen, onClose, lib, todayLogs = [], onL
   const submit = async () => {
     if (basket.length === 0) return
     setBusy(true)
+    setRetrying(null)
+    // The same meal tried again keeps its id; a changed basket, slot or time is a new attempt.
+    const fingerprint = JSON.stringify({ items: basket.map(({ key: _key, ...ref }) => ref), slot, time, saveAs, saveName: saveName.trim() })
+    const attempt = (attemptRef.current = holdClientId(attemptRef.current, fingerprint, () => crypto.randomUUID()))
     try {
-      if (saveAs) {
+      if (saveAs && attempt.saved !== saveName.trim()) {
         const name = saveName.trim()
         if (!name) throw new Error('Give the saved meal a name')
         const refs = refsForSaving()
         if (refs.length === 0) throw new Error('A saved meal is made of foods or recipes from the list')
         const { error } = await supabase.from('saved_meals').insert({ name, items: refs, meal_slot: slot, sort_order: lib.saved.length })
         if (error) throw error.code === '23505' ? new Error(`There is already a saved meal called "${name}"`) : error
+        // Saved once for this attempt: a retry of the log must not save it again.
+        attempt.saved = name
         if (mode === 'save') {
           toast.success(`Saved "${name}"`)
           onLogged?.()
@@ -151,15 +165,18 @@ export default function AddFoodSheet({ isOpen, onClose, lib, todayLogs = [], onL
       }
       const day = localDay(new Date())
       const at = /^\d{2}:\d{2}$/.test(time) ? new Date(`${day}T${time}:00+01:00`) : new Date()
-      const res = await logMeal({ items: priced, slot, source: 'manual', at, settings: lib.settings, todayLogs })
+      const res = await logMeal({ items: priced, slot, source: 'manual', at, settings: lib.settings, todayLogs, clientId: attempt.id, onRetry: setRetrying })
+      attemptRef.current = null
       haptics.confirm()
       toast.success(`${Number(res.kcal ?? totals.kcal).toLocaleString()} kcal logged`)
       onLogged?.(res)
       onClose()
     } catch (err) {
-      toast.error(err.message || 'Not logged: check connection')
+      const msg = err.message || 'Not logged: check connection'
+      toast.error(isRetryableError(err) ? `Not logged: ${msg}. Tap Log again; it cannot log twice.` : msg)
     } finally {
       setBusy(false)
+      setRetrying(null)
     }
   }
 
@@ -379,7 +396,7 @@ export default function AddFoodSheet({ isOpen, onClose, lib, todayLogs = [], onL
               <input aria-label="Saved meal name" value={saveName} onChange={(e) => setSaveName(e.target.value)} placeholder='Name, e.g. "Beans container"' className={input} />
             )}
             <Button full onClick={submit} loading={busy}>
-              {busy ? 'Saving…' : mode === 'save' ? 'Save meal' : `Log ${totals.kcal.toLocaleString()} kcal`}
+              {busy ? (retrying ? `Weak signal. Trying again, ${retrying.attempt} of ${retrying.of}…` : 'Saving…') : mode === 'save' ? 'Save meal' : `Log ${totals.kcal.toLocaleString()} kcal`}
             </Button>
           </div>
         )}

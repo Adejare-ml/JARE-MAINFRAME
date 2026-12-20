@@ -18,6 +18,7 @@ import { sumNutrition } from '../../lib/diet/nutrition'
 import { buildLibrary, priceItems } from '../../lib/diet/library'
 import { mealVerdict } from '../../lib/diet/verdict'
 import { localDay, addDays } from '../../lib/diet/totals'
+import { withRetry } from '../../lib/diet/retry'
 
 export { buildLibrary, priceItems }
 
@@ -60,8 +61,23 @@ export async function loadLibrary() {
  * @param {object|null} args.settings
  * @param {Array} args.todayLogs - meal_logs already logged that day
  * @param {string|null} [args.savedMealId]
+ * @param {string} [args.clientId] - the attempt's id, held by the caller so a
+ *   second try of the same meal reuses it (src/lib/diet/retry.js). Minted
+ *   here only for a caller that holds none; even then every retry below
+ *   uses that one id.
+ * @param {Function} [args.onRetry] - ({attempt, of}) before each retry, for
+ *   a visible "trying again" state
+ *
+ * Retries a dropped connection up to twice (withRetry). That is safe
+ * because log_diet_meal is idempotent by client id: 048 puts a unique index
+ * on meal_logs (user_id, client_id) and the function inserts with
+ * `on conflict (user_id, client_id) do nothing`, then returns the existing
+ * row with inserted: false (051 kept this). A retry after a reply that was
+ * lost gets the first meal back, marked `duplicate`, and logs nothing.
+ * Added Dec 2026; until then each call minted its own id.
  */
-export async function logMeal({ items, slot, source, at = new Date(), settings, todayLogs = [], savedMealId = null, rawText = null }) {
+export async function logMeal({ items, slot, source, at = new Date(), settings, todayLogs = [], savedMealId = null, rawText = null, clientId = null, onRetry, sleep }) {
+  const id = clientId || crypto.randomUUID()
   const totals = sumNutrition(items)
   const v = mealVerdict({ settings, slot, meal: totals, earlier: todayLogs })
   // Phase 2: every item also carries what the parser said about it
@@ -79,23 +95,27 @@ export async function logMeal({ items, slot, source, at = new Date(), settings, 
     if (i.food_id) return { food_id: i.food_id, grams: i.grams, name: i.name, ...extra(i) }
     return { name: i.name, grams: i.grams, kcal: i.kcal, protein_g: i.protein_g, carbs_g: i.carbs_g, fat_g: i.fat_g, ...extra(i) }
   })
-  const { data, error } = await supabase.rpc('log_diet_meal', {
-    p_client_id: crypto.randomUUID(),
-    p_meal: {
-      eaten_at: at.toISOString(),
-      eaten_on: localDay(at),
-      meal_slot: slot,
-      source,
-      status: 'confirmed',
-      verdict: v.verdict,
-      reason: v.reason,
-      saved_meal_id: savedMealId,
-      raw_text: rawText,
-    },
-    p_items: payload,
-  })
-  if (error) throw error
-  return { ...data, verdict: v.verdict, reason: v.reason }
+  const call = async () => {
+    const { data, error, status } = await supabase.rpc('log_diet_meal', {
+      p_client_id: id,
+      p_meal: {
+        eaten_at: at.toISOString(),
+        eaten_on: localDay(at),
+        meal_slot: slot,
+        source,
+        status: 'confirmed',
+        verdict: v.verdict,
+        reason: v.reason,
+        saved_meal_id: savedMealId,
+        raw_text: rawText,
+      },
+      p_items: payload,
+    })
+    if (error) throw Object.assign(new Error(error.message || 'could not log the meal'), { code: error.code, status, details: error.details })
+    return data
+  }
+  const data = await withRetry(call, { onRetry, sleep })
+  return { ...data, verdict: v.verdict, reason: v.reason, clientId: id, duplicate: data?.inserted === false }
 }
 
 /** One day's meals with their items, oldest first. */
