@@ -3,20 +3,21 @@
  * with the fetch passed in, so tests run without a network and the learn
  * edge function (Deno) and Node share one copy.
  *
- * NVIDIA first: it works today and costs nothing. Nemotron 3.5 thinks by
- * default and spends the whole budget doing it, so thinking is switched off
- * the way scripts/llm.mjs does (chat_template_kwargs.enable_thinking).
- * Claude Haiku second, with the schema as a structured-output format; its
- * thinking shares max_tokens with the answer, so the floor is 4,000 as in
- * scripts/lib/models.mjs.
+ * Claude Haiku first (the owner's choice: Claude answers and builds the
+ * course), with the schema as a structured-output format; its thinking
+ * shares max_tokens with the answer, so the floor is 4,000 as in
+ * scripts/lib/models.mjs. NVIDIA second, as the fallback when the Anthropic
+ * key is missing or refused: Nemotron 3.5 thinks by default and spends the
+ * whole budget doing it, so thinking is switched off the way scripts/llm.mjs
+ * does (chat_template_kwargs.enable_thinking).
  *
  * Every call answers {ok: true, text} or {ok: false, status, reason}; it
  * never throws for an HTTP error, so explainTopic decides what is next.
  */
 
 export const DEFAULT_MODELS = Object.freeze({
-  nvidia: 'nvidia/nemotron-3.5-lightning-30b-a3b',
   claude: 'claude-haiku-5-5',
+  nvidia: 'nvidia/nemotron-3.5-lightning-30b-a3b',
 })
 
 const NVIDIA_BASE = 'https://integrate.api.nvidia.com/v1'
@@ -106,11 +107,11 @@ const present = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '')
  */
 export function learnProviders(env, fetchFn) {
   const out = []
+  const an = present(env('ANTHROPIC_API_KEY'))
+  if (an) out.push(claudeProvider({ fetch: fetchFn, apiKey: an, model: present(env('LEARN_CLAUDE_MODEL')) || DEFAULT_MODELS.claude }))
   const nv = present(env('NVIDIA_API_KEY'))
   if (nv) {
     out.push(nvidiaProvider({ fetch: fetchFn, apiKey: nv, baseUrl: present(env('NVIDIA_BASE_URL')) || NVIDIA_BASE, model: present(env('LEARN_NVIDIA_MODEL')) || DEFAULT_MODELS.nvidia }))
   }
-  const an = present(env('ANTHROPIC_API_KEY'))
-  if (an) out.push(claudeProvider({ fetch: fetchFn, apiKey: an, model: present(env('LEARN_CLAUDE_MODEL')) || DEFAULT_MODELS.claude }))
   return out
 }

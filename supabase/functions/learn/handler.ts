@@ -2,7 +2,7 @@
 //
 // index.ts wires the real Supabase clients and the real fetch; handler_test.ts
 // passes fakes, so every branch (not signed in, not the owner, a bad topic,
-// a cached answer, NVIDIA failing over to Claude, both failing, with and
+// a cached answer, Claude failing over to NVIDIA, both failing, with and
 // without a YouTube key, before migration 059) runs without a network.
 //
 // The shape follows diet-parse: CORS to one origin, a GET health probe, the
@@ -13,7 +13,7 @@
 //
 // The logic is in src/lib/learn (vitest covers it):
 //   topic.js        the topic check and its cache key
-//   explain.js      NVIDIA, then Claude; one retry on an invalid answer
+//   explain.js      Claude Haiku, then NVIDIA; one retry on an invalid answer
 //   videos.js       YouTube picks by rule, or honest searches without a key
 //   cache.js        30 days per topic in learning_topics (059)
 //

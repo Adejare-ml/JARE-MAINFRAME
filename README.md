@@ -278,8 +278,9 @@ multi-stage builds") and the page gives back:
 - **An explanation** written for how you learn: what it is (from something
   concrete), the one idea that makes it click, a small worked example with
   a few lines of code, common traps, one quick check, and what to learn
-  next. 300 to 600 words. NVIDIA (Nemotron, thinking off) writes it; Claude
-  Haiku is the fallback; if both fail the page says why.
+  next. 300 to 600 words. Claude Haiku (`claude-haiku-5-5`) writes it;
+  NVIDIA (Nemotron, thinking off) is the fallback when the Anthropic key is
+  missing or refused; if both fail the page says why.
 - **4 to 5 video series** from the YouTube Data API: playlists first, then
   videos that are one part of a series, then short single videos. Nothing
   over an hour a part, nothing under 5,000 views, ranked by like rate, one

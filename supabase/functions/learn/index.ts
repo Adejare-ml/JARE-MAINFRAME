@@ -6,8 +6,8 @@
 //
 // Secrets (copied from GitHub by .github/workflows/deploy-diet-functions.yml):
 //
-//   NVIDIA_API_KEY       the first model (nvidia/nemotron-3.5-lightning-30b-a3b)
-//   ANTHROPIC_API_KEY    the fallback model (claude-haiku-5-5); either key will do
+//   ANTHROPIC_API_KEY    the first model (claude-haiku-5-5)
+//   NVIDIA_API_KEY       the fallback model (nvidia/nemotron-3.5-lightning-30b-a3b); either key will do
 //   YOUTUBE_API_KEY      optional; without it the page gets YouTube searches, not picks
 //   LEARN_NVIDIA_MODEL   optional model override
 //   LEARN_CLAUDE_MODEL   optional model override

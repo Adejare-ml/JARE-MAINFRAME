@@ -45,6 +45,7 @@ function fakeClient(opts: { userId?: string | null; pinned?: string; rows?: Row[
 
 const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 const nvidiaGood = () => reply(200, { choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(GOOD) } }] })
+const claudeGood = () => reply(200, { stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(GOOD) }] })
 
 /** Routes a request to a scripted answer by host; records every URL. */
 function fakeFetch(routes: { nvidia?: Array<() => Response>; claude?: Array<() => Response>; youtube?: (u: URL) => unknown }) {
@@ -63,7 +64,7 @@ function fakeFetch(routes: { nvidia?: Array<() => Response>; claude?: Array<() =
 function setup(over: { env?: Record<string, string>; user?: ReturnType<typeof fakeClient>; fetch?: ReturnType<typeof fakeFetch> } = {}) {
   const env: Record<string, string> = { NVIDIA_API_KEY: 'nv', ANTHROPIC_API_KEY: 'an', ALLOWED_ORIGIN: 'https://app.test', ...over.env }
   const user = over.user ?? fakeClient()
-  const f = over.fetch ?? fakeFetch({ nvidia: [nvidiaGood] })
+  const f = over.fetch ?? fakeFetch({ claude: [claudeGood] })
   const deps: Deps = {
     env: (n) => env[n],
     userClient: () => user.client,
@@ -110,7 +111,7 @@ Deno.test('without a YouTube key: the explanation, and honest searches instead o
   assertEquals(body.cached, false)
   assertEquals(body.topic, 'Attention in Transformers')
   assertEquals(body.key, 'attention in transformers')
-  assertEquals(body.provider, 'nvidia')
+  assertEquals(body.provider, 'claude')
   assertEquals(body.explanation.title, GOOD.title)
   assertEquals(body.videos.source, 'search')
   assertEquals(body.videos.items, [])
@@ -124,16 +125,21 @@ Deno.test('without a YouTube key: the explanation, and honest searches instead o
   assertEquals(body.saved, true)
 })
 
-Deno.test('falls back to Claude when NVIDIA fails, and says why when both fail', async () => {
-  const claudeGood = () => reply(200, { stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(GOOD) }] })
-  const one = setup({ fetch: fakeFetch({ nvidia: [() => reply(503, { error: 'busy' })], claude: [claudeGood] }) })
-  assertEquals((await (await one.handler(post({ topic: 'kv cache' }))).json()).provider, 'claude')
+Deno.test('asks Claude Haiku first, falls back to NVIDIA when Claude fails, and says why when both fail', async () => {
+  const first = setup({ fetch: fakeFetch({ claude: [claudeGood], nvidia: [nvidiaGood] }) })
+  const firstBody = await (await first.handler(post({ topic: 'kv cache' }))).json()
+  assertEquals([firstBody.provider, firstBody.model], ['claude', 'claude-haiku-5-5'])
+  assert(!first.fetch.calls.some((u) => u.includes('nvidia')))
+
+  const one = setup({ fetch: fakeFetch({ nvidia: [nvidiaGood] }) })
+  assertEquals((await (await one.handler(post({ topic: 'kv cache' }))).json()).provider, 'nvidia')
+  assert(one.fetch.calls[0].startsWith('https://api.anthropic.com/'))
 
   const both = setup({ fetch: fakeFetch({ nvidia: [() => reply(503, { error: 'busy' })] }) })
   const body = await (await both.handler(post({ topic: 'kv cache' }))).json()
   assertEquals(body.ok, false)
-  assertMatch(body.reason, /NVIDIA 503/)
   assertMatch(body.reason, /Claude 401: invalid x-api-key/)
+  assertMatch(body.reason, /NVIDIA 503/)
   assertEquals(both.user.writes.length, 0)
 })
 
@@ -141,7 +147,7 @@ Deno.test('says plainly when no model key is set', async () => {
   const { handler, fetch } = setup({ env: { NVIDIA_API_KEY: '', ANTHROPIC_API_KEY: '' } })
   const body = await (await handler(post({ topic: 'kv cache' }))).json()
   assertEquals(body.ok, false)
-  assertMatch(body.reason, /NVIDIA_API_KEY/)
+  assertMatch(body.reason, /ANTHROPIC_API_KEY/)
   assertEquals(fetch.calls.length, 0)
 })
 
@@ -200,7 +206,7 @@ Deno.test('with a YouTube key: real picks from the API, searched with the model 
     }
     return { items: [] }
   }
-  const { handler, user } = setup({ env: { YOUTUBE_API_KEY: 'yt' }, fetch: fakeFetch({ nvidia: [nvidiaGood], youtube }) })
+  const { handler, user } = setup({ env: { YOUTUBE_API_KEY: 'yt' }, fetch: fakeFetch({ claude: [claudeGood], youtube }) })
   const body = await (await handler(post({ topic: 'attention' }))).json()
   assertEquals(body.ok, true)
   assertEquals(body.videos.source, 'youtube')
