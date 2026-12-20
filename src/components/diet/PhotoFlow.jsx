@@ -8,8 +8,7 @@ import { needsCoach } from '../../lib/diet/coach'
 import { hasColumn } from '../../lib/schema'
 import { toast } from '../../lib/toast'
 import { haptics } from '../../lib/haptics'
-import { supabase } from '../../lib/supabase'
-import { uploadPhoto, analyzePhoto, acceptPhotoMeal, discardPhotoMeal, photoUrl, loadEstimates, coachMeal } from './api'
+import { uploadPhoto, analyzePhoto, acceptPhotoMeal, discardPhotoMeal, photoUrl, loadEstimates, coachMeal, beginPhotoRead, settlePhoto, afterPhotoLogged, findPhotoMeal } from './api'
 import VerdictBadge from './VerdictBadge'
 import Readout from '../ui/Readout'
 import { SheetBox } from './parts'
@@ -44,61 +43,142 @@ const PHOTO_MAX_CHARS = 1_400_000
  * Opened two ways: with a fresh `file` from the camera, or with an existing
  * photo `meal` from the Today list. A meal the old flow left at 'auto' can
  * only be accepted as read.
+ *
+ * A meal that cannot be lost or logged twice (Dec 2026). diet-photo logs
+ * and seals the meal on the server, so the phone losing the answer does not
+ * mean nothing was logged. Every read now ends in settlePhoto (api.js,
+ * src/lib/diet/photoAttempt.js), which looks the meal up by its client id
+ * before deleting anything:
+ *   - found: shown here as logged, and its photo is kept;
+ *   - a definite "nothing logged" (no food, no model answered): the photo
+ *     is deleted, as before;
+ *   - no answer at all (dropped connection, gateway timeout): the photo is
+ *     kept and the owner can check again; Diet settles it on its next open.
+ * The verdict is written by diet-photo itself, and the coach is asked the
+ * moment the answer arrives, not on Done, so closing the sheet with the X
+ * loses neither. Nothing here deletes a meal.
  */
 export default function PhotoFlow({ file = null, meal = null, lib, todayLogs = [], onDone, onCancel }) {
   const [stage, setStage] = useState(meal ? 'result' : 'preparing')
   const [preview, setPreview] = useState(null)
   const [result, setResult] = useState(() => (meal ? fromMeal(meal) : null))
+  // The stored meal on show: the one passed in, or one found after a lost answer.
+  const [shown, setShown] = useState(meal)
+  const [recovered, setRecovered] = useState(false)
   const [models, setModels] = useState([])
   const [error, setError] = useState(null)
   const [elapsed, setElapsed] = useState(0)
   const [busy, setBusy] = useState(false)
+  const [recheck, setRecheck] = useState(0)
   const path = useRef(meal?.photo_path ?? null)
+  const sentAt = useRef(0)
   const started = useRef(0)
+  const settings = lib?.settings
+  const coach = hasColumn('meal_logs.coach')
 
-  // A fresh photo: prepare, upload, analyse.
+  // A fresh photo: prepare, upload, read, settle.
   useEffect(() => {
     if (!file) return
     let cancelled = false
     started.current = Date.now()
+    const show = (next) => !cancelled && apply(next)
+    const apply = ({ stage: st, result: r = null, meal: m = null, recovered: rec = false, error: e = null, models: ms = null }) => {
+      if (ms) setModels(ms)
+      if (r) setResult(r)
+      setShown(m)
+      setRecovered(rec)
+      setError(e)
+      setStage(st)
+    }
     ;(async () => {
+      let uploaded = null
       try {
         const prepared = await prepareImage(file, { maxEdge: PHOTO_EDGE, maxChars: PHOTO_MAX_CHARS })
         if (cancelled) return
         setPreview(prepared.previewUrl)
         setStage('uploading')
-        path.current = await uploadPhoto(prepared)
-        if (cancelled) return
+        uploaded = await uploadPhoto(prepared)
+        path.current = uploaded
+        if (cancelled) {
+          // Closed before the read was asked for: nothing can have been logged.
+          await discardPhotoMeal({ photo_path: uploaded }).catch(() => {})
+          return
+        }
         setStage('reading')
-        const res = await analyzePhoto({ path: path.current, small: prepared.small?.base64 })
-        if (cancelled) return
-        setModels(res.models || [])
-        if (!res.ok) {
-          await discardPhotoMeal({ photo_path: path.current }).catch(() => {})
-          path.current = null
-          setError(res.reason)
-          setStage('error')
+        sentAt.current = Date.now()
+        beginPhotoRead(uploaded, sentAt.current)
+        const res = await analyzePhoto({ path: uploaded, small: prepared.small?.base64 })
+        if (!cancelled && res.models?.length) setModels(res.models)
+        if (!cancelled) setStage('checking')
+        // From here on it runs even if the sheet was closed: the meal is settled either way.
+        const settled = await settlePhoto({ path: uploaded, startedAt: sentAt.current, outcome: res.outcome, mealId: res.meal_id, reason: res.reason })
+        if (settled.state === 'logged') {
+          if (res.entry) {
+            // The answer arrived. diet-photo wrote the verdict (a deploy from
+            // before Dec 2026 did not: verdict is then missing from the answer).
+            if (res.verdict === undefined) afterPhotoLogged({ path: uploaded, settings, coach: needsCoach({ source: 'photo' }) && coach })
+            else if (needsCoach({ source: 'photo' }) && coach) coachMeal(settled.mealId)
+            show({ stage: 'result', result: { mealId: settled.mealId, sealed: res.sealed !== false, slot: slotForHour(localHour()), items: res.entry.items, note: (res.entry.questions || []).join(' ') || null, single: res.entry.single_model } })
+            return
+          }
+          // Logged, but the answer was lost (or the photo was already logged): show the stored meal.
+          const row = await afterPhotoLogged({ path: uploaded, meal: settled.meal ?? (await findPhotoMeal(uploaded).catch(() => null)), settings, coach: needsCoach({ source: 'photo' }) && coach })
+          if (!row) return show({ stage: 'unsure', error: 'the meal was logged but could not be loaded' })
+          const ms = await loadEstimates(row.id).catch(() => [])
+          show({ stage: 'result', result: fromMeal(row), meal: row, recovered: !res.entry, models: ms })
           return
         }
-        if (res.no_food) {
-          await discardPhotoMeal({ photo_path: path.current }).catch(() => {})
-          path.current = null
-          setStage('nofood')
-          return
-        }
-        setResult({ mealId: res.meal_id, sealed: res.sealed !== false, slot: slotForHour(localHour()), items: res.entry.items, note: (res.entry.questions || []).join(' ') || null, single: res.entry.single_model })
-        setStage('result')
+        if (settled.state === 'nofood') return show({ stage: 'nofood' })
+        if (settled.state === 'failed') return show({ stage: 'error', error: settled.reason || res.reason || 'something went wrong' })
+        show({ stage: 'unsure', error: res.reason || settled.reason })
       } catch (err) {
-        if (cancelled) return
-        if (path.current) await discardPhotoMeal({ photo_path: path.current }).catch(() => {})
-        setError(err.message || 'something went wrong')
-        setStage('error')
+        // After the read was asked for, a failure proves nothing: keep the
+        // photo; Check again, or the next open of Diet, settles it.
+        if (sentAt.current) return show({ stage: 'unsure', error: err.message })
+        // prepareImage or the upload failed: the read was never asked for,
+        // so nothing was logged.
+        show({ stage: 'error', error: err.message || 'something went wrong' })
       }
     })()
     return () => {
       cancelled = true
     }
+    // settings and coach are read once, for the meal this photo makes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file])
+
+  // "Check again", after a read whose answer never came.
+  useEffect(() => {
+    if (!recheck || !path.current) return
+    let cancelled = false
+    ;(async () => {
+      const settled = await settlePhoto({ path: path.current, startedAt: sentAt.current, outcome: 'unknown' })
+      if (cancelled) return
+      if (settled.state === 'logged') {
+        const row = await afterPhotoLogged({ path: path.current, meal: settled.meal, settings, coach: needsCoach({ source: 'photo' }) && coach })
+        const ms = row ? await loadEstimates(row.id).catch(() => []) : []
+        if (cancelled) return
+        if (!row) {
+          setStage('unsure')
+          return
+        }
+        setModels(ms)
+        setResult(fromMeal(row))
+        setShown(row)
+        setRecovered(true)
+        setStage('result')
+      } else if (settled.state === 'failed') {
+        setError(settled.reason || 'nothing was logged')
+        setStage('error')
+      } else {
+        setStage('unsure')
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recheck])
 
   // An existing meal: its photo and how each model did.
   useEffect(() => {
@@ -110,7 +190,7 @@ export default function PhotoFlow({ file = null, meal = null, lib, todayLogs = [
   }, [meal])
 
   useEffect(() => {
-    if (stage === 'result' || stage === 'error' || stage === 'nofood') return
+    if (stage === 'result' || stage === 'error' || stage === 'nofood' || stage === 'unsure') return
     const t = setInterval(() => setElapsed(Math.round((Date.now() - started.current) / 1000)), 500)
     return () => clearInterval(t)
   }, [stage])
@@ -118,17 +198,17 @@ export default function PhotoFlow({ file = null, meal = null, lib, todayLogs = [
   const items = result?.items || []
   const totals = sumNutrition(items)
   const earlier = todayLogs.filter((l) => l.id !== result?.mealId)
-  const verdict = mealVerdict({ settings: lib?.settings, slot: result?.slot, meal: totals, earlier })
-  const unaccepted = meal?.status === 'auto'
+  // A stored meal shows the verdict it was logged with; a fresh reading, the rule's verdict now.
+  const verdict = shown?.verdict ? { verdict: shown.verdict, reason: shown.reason } : mealVerdict({ settings, slot: result?.slot, meal: totals, earlier })
+  const unaccepted = shown?.status === 'auto'
 
+  // The meal is already logged and has its verdict; Done only closes the
+  // sheet (or accepts a meal an older flow left unchecked).
   const finish = async () => {
     setBusy(true)
     try {
       let saved = { id: result.mealId, kcal: totals.kcal }
       if (unaccepted) saved = (await acceptPhotoMeal(result.mealId)) || saved
-      // Verdict and reason change no calorie, so the owner's role may write them (054).
-      if (!meal) await supabase.from('meal_logs').update({ verdict: verdict.verdict, reason: verdict.reason }).eq('id', result.mealId)
-      if (needsCoach({ source: 'photo' }) && hasColumn('meal_logs.coach')) coachMeal(result.mealId)
       haptics.confirm()
       if (!meal || unaccepted) toast.success(`${Number(saved.kcal ?? totals.kcal).toLocaleString()} kcal logged`)
       onDone?.(saved)
@@ -178,6 +258,7 @@ export default function PhotoFlow({ file = null, meal = null, lib, todayLogs = [
           </ListRows>
         </SheetBox>
 
+        {recovered && <p className="text-body-sm text-foreground">The answer was lost on the way back, but the meal was logged. Here it is; it was logged once.</p>}
         {verdict.reason && <p className="text-body-sm text-muted">{verdict.reason}</p>}
         {result.note && <p className="text-body-sm text-muted">{result.note}</p>}
 
@@ -195,7 +276,9 @@ export default function PhotoFlow({ file = null, meal = null, lib, todayLogs = [
         <p className="flex items-start gap-2 text-body-sm text-muted-dim">
           <Icon name="lock" size={16} className="shrink-0 mt-0.5" />
           <span>
-            {unaccepted
+            {unaccepted && recovered
+              ? 'Logged, but not sealed before the connection dropped. Accept it as read; the amounts cannot be changed.'
+              : unaccepted
               ? 'Logged before photo readings became final. Accept it as read; the amounts cannot be changed.'
               : 'Logged as read. A photo reading is final: it cannot be edited or deleted.'}
           </span>
@@ -211,10 +294,10 @@ export default function PhotoFlow({ file = null, meal = null, lib, todayLogs = [
   return (
     <div className="space-y-3" aria-live="polite">
       {photo}
-      {(stage === 'preparing' || stage === 'uploading' || stage === 'reading') && (
+      {(stage === 'preparing' || stage === 'uploading' || stage === 'reading' || stage === 'checking') && (
         <p className="flex items-center gap-2 text-body text-foreground">
           <Spinner size={16} />
-          <span>{stage === 'preparing' ? 'Getting the photo ready…' : stage === 'uploading' ? 'Saving the photo…' : 'Studying the plate…'}</span>
+          <span>{stage === 'preparing' ? 'Getting the photo ready…' : stage === 'uploading' ? 'Saving the photo…' : stage === 'reading' ? 'Studying the plate…' : 'Checking whether it was logged…'}</span>
           <span className="type-data text-muted-dim tabular-nums">{elapsed} s</span>
         </p>
       )}
@@ -224,7 +307,27 @@ export default function PhotoFlow({ file = null, meal = null, lib, todayLogs = [
           Could not read the photo: {error}. Nothing was logged. Try another photo.
         </p>
       )}
-      {(stage === 'error' || stage === 'nofood') && (
+      {stage === 'unsure' && (
+        <div className="space-y-3" role="alert">
+          <p className="flex items-start gap-2 text-body-sm text-foreground">
+            <StatusDot status="warn" />
+            <span>
+              The answer did not come back{error ? ` (${error})` : ''}, so it is not known yet whether the meal was logged. The photo is kept. If the reading finishes, the
+              meal will be on Today; it cannot be logged twice. Do not take another photo of this plate.
+            </span>
+          </p>
+          <Button
+            full
+            onClick={() => {
+              setStage('checking')
+              setRecheck((n) => n + 1)
+            }}
+          >
+            Check again
+          </Button>
+        </div>
+      )}
+      {(stage === 'error' || stage === 'nofood' || stage === 'unsure') && (
         <Button variant="secondary" full onClick={onCancel}>
           Back
         </Button>

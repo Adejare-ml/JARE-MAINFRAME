@@ -9,6 +9,8 @@ import Readout from '../ui/Readout'
 import Button, { buttonClasses } from '../ui/Button'
 import Icon from '../ui/Icon'
 import AddFoodSheet from '../diet/AddFoodSheet'
+import usePhotoRecovery, { recoveredMessage } from '../diet/usePhotoRecovery'
+import { toast } from '../../lib/toast'
 
 /**
  * Calories and protein left today, on Daily HQ (the Diet module, Phase 1).
@@ -44,6 +46,15 @@ export default function DietCard() {
     load()
   }, [load])
   useRealtimeRefresh(['meal_logs', 'meal_items', 'diet_settings'], load, { channelPrefix: 'dietcard', enabled: available })
+  // Dec 2026: a photo read the sheet never saw finish is settled on open.
+  const onRecovered = useCallback(
+    (found) => {
+      toast.success(recoveredMessage(found), { duration: 8000 })
+      load()
+    },
+    [load],
+  )
+  usePhotoRecovery(lib, onRecovered)
 
   if (!available) {
     return (
