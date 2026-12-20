@@ -393,6 +393,30 @@ what it returns. `tests/moneyTruth.parity.test.js` holds them to it.
   meaning. The manual fallback `scripts/snapshot-net-worth.mjs` writes
   `total_balance` only.
 
+### Year in review
+
+From 20 December to 31 January, Daily HQ shows the year from 1 January
+(in January, the year just ended, whole); Budget has it for the current
+year at any time, closed until tapped. Every month is read through
+`monthPosition`, so the year's spending and income are the sum of what each
+month's page says (`src/lib/yearRecap.js`, held to that by
+`tests/yearRecap.test.js`): own-wallet moves and refunds left out, a salary
+filed as `Cash Received` counted as income. It lists every month to date,
+with "No data" where the ledger has no rows rather than ₦0, the top
+categories with their share, the biggest single expense, the dearest and
+the calmest full month (a month the ledger starts partway through is not
+counted as calm), and the average a day. Last, as a joke: what the year's
+spending would be as a share of a ₦40,000,000 two-bedroom flat in Lagos,
+one round guess in `FLAT_PRICE_ROUGH`, not a price anyone quoted.
+
+On 20 December at 06:41 Lagos, `year-recap.yml` stores a few sentences
+about the year in `year_recaps` (058) and sends one push. The sentences are
+grounded like the weekly recap's: facts with fixed numbers, phrased by a
+model through `scripts/llm.mjs`, every sentence checked by
+`src/lib/recapReview.js`. If no model answers, the computed sentences are
+stored instead and the run still passes. Run it by hand from Actions with
+`dry_run` to see it without storing or sending anything.
+
 ## When something stops working
 
 ### Migrations and the deploy gap
@@ -591,6 +615,7 @@ The next alert from them is filed on arrival.
 | Balance reconciliation (pg_cron, migration 040) | 10:30 daily | nothing outside Postgres | `reconcile` |
 | Morning reminder (`remind.yml`) | 08:20 daily | same, plus `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` once a phone has subscribed | `remind` |
 | Weekly recap (`weekly-recap.yml`) | Monday 09:17 | same, plus `OLLAMA_KEY` or `NVIDIA_KEY` | `weekly-recap` |
+| Year in review (`year-recap.yml`) | 20 December, 05:41 | same, plus an LLM key (optional: without one it stores computed sentences) and the VAPID keys for the push | `year-recap` |
 | Month plan (`plan-month.yml`) | 1st to 7th, 05:17, until the month has drafts | same, plus an LLM key, and an active monthly coding goal on /goals | `plan-month` |
 | Weekly backup (`backup.yml`) | Sunday 03:41 | same, plus the `BACKUP_REPO` variable and `BACKUP_REPO_TOKEN` secret (see Backups) | `backup` |
 | Diet check-in (`diet-checkin.yml`) | 05:35 daily | same, plus an LLM key and the VAPID keys | `diet-checkin` |

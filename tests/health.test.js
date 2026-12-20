@@ -52,6 +52,15 @@ describe('summarizeRuns', () => {
     expect(failed.find((j) => j.id === 'migrate').status).toBe(STATUS.FAILING)
   })
 
+  it('watches the yearly recap and never reads a year of silence as stale', () => {
+    expect(JOBS.find((j) => j.id === 'year-recap')).toMatchObject({ label: 'Year in review' })
+    const out = summarizeRuns([{ job: 'year-recap', finished_at: hoursAgo(24 * 400), ok: true, summary: '2025 to 2025-12-20: 11 sentence(s)' }], NOW)
+    expect(out.find((j) => j.id === 'year-recap').status).toBe(STATUS.OK)
+    expect(unwellJobs(out).map((j) => j.id)).not.toContain('year-recap')
+    const failed = summarizeRuns([{ job: 'year-recap', finished_at: hoursAgo(2), ok: false, summary: 'year_recaps missing' }], NOW)
+    expect(failed.find((j) => j.id === 'year-recap').status).toBe(STATUS.FAILING)
+  })
+
   it('reads a recent successful run as ok', () => {
     const [audit] = summarizeRuns([{ job: 'claude-audit', finished_at: hoursAgo(3), ok: true }], NOW)
     expect(audit.status).toBe(STATUS.OK)

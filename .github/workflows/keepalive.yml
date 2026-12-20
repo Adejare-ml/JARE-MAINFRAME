@@ -34,6 +34,7 @@ jobs:
               'verify-repo.yml',
               'plan-month.yml',
               'weekly-recap.yml',
+              'year-recap.yml',
               'remind.yml',
               'backup.yml',
               'diet-checkin.yml',

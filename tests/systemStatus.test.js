@@ -79,5 +79,6 @@ describe('helpers', () => {
   it('shortName falls back to the label', () => {
     expect(shortName({ id: 'claude-audit' })).toBe('Ledger')
     expect(shortName({ id: 'x', label: 'Something' })).toBe('Something')
+    expect(shortName({ id: 'year-recap' })).toBe('Year recap')
   })
 })

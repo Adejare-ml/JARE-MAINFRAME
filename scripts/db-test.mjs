@@ -487,6 +487,60 @@ async function runChecks() {
     eq(nullable.is_nullable, 'YES', 'net_position nullable')
   })
 
+  await check('year_recaps: one row per owner per year, read by the owner only, written by nobody signed in (058)', async () => {
+    // The script's upsert, as the service key sends it.
+    const upsert = (sentence, model) =>
+      q(
+        `insert into year_recaps (user_id, year, through, figures, sentences, model)
+         values ($1, 2026, '2026-12-20', $2, $3, $4)
+         on conflict (user_id, year) do update
+           set through = excluded.through, figures = excluded.figures, sentences = excluded.sentences,
+               model = excluded.model, drafted_at = now()`,
+        [OWNER, JSON.stringify({ spent: 618000 }), JSON.stringify([{ sentence, cites: 'spent' }]), model],
+      )
+    await upsert('first draft', 'nvidia')
+    await upsert('second draft', null)
+    const rows = await q('select sentences, model, figures from year_recaps where user_id = $1 and year = 2026', [OWNER])
+    eq(rows.length, 1, 'rows for one year')
+    eq(rows[0].sentences[0].sentence, 'second draft', 're-drafting replaces the year')
+    eq(rows[0].model, null, 'model')
+    eq(Number(rows[0].figures.spent), 618000, 'figures kept')
+
+    const other = '44444444-4444-4444-8444-444444444444'
+    await client.query('insert into auth.users (id, email) values ($1, $2)', [other, 'year-stranger@example.test'])
+    try {
+      await client.query('set role authenticated')
+      try {
+        eq((await one('select count(*)::int as n from year_recaps')).n, 1, 'the owner reads their year')
+        let blocked = false
+        try {
+          await client.query("insert into year_recaps (year, through) values (2025, '2025-12-20')")
+        } catch {
+          blocked = true
+        }
+        assert(blocked, 'the browser could write year_recaps')
+        await client.query("select set_config('request.jwt.claims', $1, false)", [JSON.stringify({ sub: other, role: 'authenticated' })])
+        eq((await one('select count(*)::int as n from year_recaps')).n, 0, 'year_recaps rows visible to a stranger')
+      } finally {
+        await client.query('reset role')
+        await client.query("select set_config('request.jwt.claims', $1, false)", [CLAIMS])
+      }
+      await client.query('set role anon')
+      let anonBlocked = false
+      try {
+        await client.query('select count(*) from year_recaps')
+      } catch {
+        anonBlocked = true
+      } finally {
+        await client.query('reset role')
+      }
+      assert(anonBlocked, 'anon read year_recaps')
+    } finally {
+      await client.query('delete from auth.users where id = $1', [other])
+      await client.query('delete from year_recaps where user_id = $1', [OWNER])
+    }
+  })
+
   await check('the two pg_cron schedules exist as the migrations wrote them', async () => {
     const rows = await q('select jobname, schedule from cron.job order by jobname')
     eq(rows.map((r) => `${r.jobname}@${r.schedule}`).join(' '), 'reconcile-balances@30 10 * * * snapshot-net-worth@0 10 * * *', 'cron jobs')
