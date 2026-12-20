@@ -377,3 +377,130 @@ export function debtTotals(debts, paidByDebt = {}) {
 
   return { iOwe, owedToMe, inCycles }
 }
+
+/**
+ * Dated money movements the debts table implies inside the next `horizonDays`.
+ *
+ * For the balance forecast: what leaves (an instalment, a one-off repayment,
+ * the next ajo contribution) and what arrives (a payout). Money owed to me is
+ * never counted on; it is listed so the forecast can say so. Whether an
+ * expected payment has already been made is not decided here: nothing in the
+ * app advances `due_date`, so the caller checks the ledger.
+ *
+ * @param {object[]} debts
+ * @param {{now?: Date, horizonDays?: number, paidByDebt?: Record<string, number>}} [options]
+ * @returns {{
+ *   events: Array<{id: string, date: string, amount: number, direction: 'in'|'out', kind: 'debt'|'ajo'|'payout',
+ *     label: string, source: 'debt', certainty: 'firm', overdue: boolean, originalDate: string|null, meta: {debtId: string}}>,
+ *   notCounted: {receivables: Array<{debtId: string, label: string, amount: number, date: string|null}>,
+ *     overdue: Array<{debtId: string, label: string, amount: number, date: string}>, undated: number}
+ * }}
+ */
+export function debtEvents(debts, { now = new Date(), horizonDays = 45, paidByDebt = {} } = {}) {
+  /** A late ajo contribution is still expected for this long; then the round is taken as paid or skipped. */
+  const AJO_LATE_DAYS = 7
+  /** A missed monthly instalment shows as due today for this long (as on the Debts page). */
+  const INSTALMENT_LATE_DAYS = 7
+  /** A one-off loan this far past its date is no longer forecast, only listed. */
+  const LOAN_LATE_DAYS = 30
+
+  const today = dateOnly(now)
+  const events = []
+  const notCounted = { receivables: [], overdue: [], undated: 0 }
+  const paid = paidByDebt || {}
+
+  const push = (debt, kind, direction, date, amount, label, originalDate = null) => {
+    events.push({
+      id: `${kind}:${debt.id}:${originalDate || date}`,
+      date,
+      amount,
+      direction,
+      kind,
+      label,
+      source: 'debt',
+      certainty: 'firm',
+      overdue: originalDate !== null,
+      originalDate,
+      meta: { debtId: debt.id },
+    })
+  }
+
+  for (const debt of debts || []) {
+    if (!debt || debt.settled) continue
+    const label = String(debt.counterparty || '').trim() || 'Debt'
+
+    if (isRotating(debt.kind)) {
+      const payoutIn = daysUntil(debt.payout_date, now)
+      const pot = cycleStatus(debt)?.expectedPot || 0
+      if (payoutIn !== null && payoutIn >= 0 && payoutIn <= horizonDays && pot > 0) {
+        push(debt, 'payout', 'in', debt.payout_date, pot, `${label} payout`)
+      }
+
+      // One contribution only: the table stores the next date, not the cadence.
+      const contribution = Number(debt.contribution) || 0
+      const dueIn = daysUntil(debt.due_date, now)
+      if (contribution > 0 && dueIn !== null) {
+        if (dueIn < 0 && dueIn >= -AJO_LATE_DAYS) push(debt, 'ajo', 'out', today, contribution, label, debt.due_date)
+        else if (dueIn >= 0 && dueIn <= horizonDays) push(debt, 'ajo', 'out', debt.due_date, contribution, label)
+      }
+      continue
+    }
+
+    let left = outstanding(debt, paid[debt.id])
+
+    if (debt.direction === 'owed_to_me') {
+      if (left > 0) notCounted.receivables.push({ debtId: debt.id, label, amount: left, date: debt.due_date || null })
+      continue
+    }
+
+    if (left <= 0) continue
+    if (!debt.due_date) {
+      notCounted.undated += 1
+      continue
+    }
+
+    const monthly = Number(debt.monthly_payment) || 0
+    if (monthly > 0) {
+      const first = nextDueDate(debt, now)
+      if (daysUntil(first, now) === null) continue
+      const [dueYear, dueMonth, dueDay] = debt.due_date.split('-').map(Number)
+      const [firstYear, firstMonth] = first.split('-').map(Number)
+      // Every instalment is counted in months from the original date, so a
+      // loan due on the 31st stays on the 31st after a short month.
+      const origin = new Date(dueYear, dueMonth - 1, dueDay)
+      const monthsOn = (firstYear - dueYear) * 12 + (firstMonth - dueMonth)
+      const instalment = (k) => dateOnly(addMonths(origin, monthsOn + k))
+
+      // nextDueDate rolls a passed date forward, so without this a missed
+      // instalment would vanish the morning after it was due.
+      const prev = instalment(-1)
+      const prevIn = daysUntil(prev, now)
+      if (prev >= debt.due_date && prevIn !== null && prevIn < 0 && prevIn >= -INSTALMENT_LATE_DAYS) {
+        const amount = Math.min(monthly, left)
+        push(debt, 'debt', 'out', today, amount, label, prev)
+        left -= amount
+      }
+
+      for (let k = 0; k < 120 && left > 0; k++) {
+        const date = instalment(k)
+        const dueIn = daysUntil(date, now)
+        if (dueIn === null || dueIn > horizonDays) break
+        if (dueIn < 0) continue
+        const amount = Math.min(monthly, left)
+        push(debt, 'debt', 'out', date, amount, label)
+        left -= amount
+      }
+      continue
+    }
+
+    const dueIn = daysUntil(debt.due_date, now)
+    if (dueIn === null) continue
+    if (dueIn < -LOAN_LATE_DAYS) notCounted.overdue.push({ debtId: debt.id, label, amount: left, date: debt.due_date })
+    else if (dueIn < 0) push(debt, 'debt', 'out', today, left, label, debt.due_date)
+    else if (dueIn <= horizonDays) push(debt, 'debt', 'out', debt.due_date, left, label)
+  }
+
+  // Array.prototype.sort is stable, so same-day events keep the order of the debts.
+  events.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+  return { events, notCounted }
+}

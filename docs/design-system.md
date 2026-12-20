@@ -66,7 +66,7 @@ Money is always Inter weight 500+, through `Money` or `Readout` (they force `fon
 | `Icon` | `name, size=20, className, title` | 77 inline-SVG glyphs (see `/__kit`). Names are 8 characters max. Decorative unless `title`. |
 | `Panel` | `label, meta, action, flush, tone, className` | Bordered surface with the header strip (mono label, data meta, action, rule below). `flush` drops body padding for row lists. `tone="warn"/"danger"` adds a 2px left rule. |
 | `PageHeader` | `title, meta, actions` | Title step, data-step meta above it, actions on the right. |
-| `Readout` | `value, kind='naira'\|'number'\|'percent', label, unit, size='display'\|'figure', tone, sub` | Applies the naira overflow rule (below); exact value in `title`/`aria-label`. |
+| `Readout` | `value, kind='naira'\|'number'\|'percent', label, unit, size='display'\|'figure', tone, sub, whole` | Applies the naira overflow rule (below); exact value in `title`/`aria-label`. `whole` drops kobo at figure size, for estimates. |
 | `Money` | `amount, kobo=true, sign=false, tone, className` | Inline amount, `.money` for zen mode, U+2212 for negatives, `sign` adds `+`. |
 | `Stat` | `label, value, tone` | Label over value, for grids. Pass `<Money>` as the value. |
 | `ListRow` / `ListRows` | `leading, title, subtitle, meta, trailing, onClick, to, isNew, wrap, label` | Title truncates, trailing never shrinks. `to` renders a Link, `onClick` a button. `isNew` plays the row-insertion motion. `wrap` lets the subtitle take two lines. Wrap rows in `<ListRows>` inside a `flush` Panel. An interactive row carries `press-surface` (below). |
@@ -83,6 +83,7 @@ Money is always Inter weight 500+, through `Money` or `Readout` (they force `fon
 | `Sheet` | `isOpen, onClose, title, maxWidth='max-w-lg', desktopCenter, alwaysCenter` | Props unchanged. A bottom sheet follows the finger: it drags from its handle strip and from any row the caller marks `data-sheet-drag` (a title row), never from scrolling content, and a button, link or field inside a zone keeps its own tap. `desktopCenter` is a centred card from 640px and stops dragging there; `alwaysCenter` never drags. Keyboard-safe: it sizes to the visual viewport and lifts above the keyboard by transform. `onClose` must close it. It draws no heading: put the title in your own header row. |
 | `SwipeRow` | `children, action, actionWidth=80, revealed, onRevealChange, disabled, className` | A row that slides left under a touch to uncover one action. Controlled: keep one `revealedId` and apply `onRevealChange`, so opening a row closes the last. Give the child a solid surface (`bg-card`) and make the action `w-full`. Touch and pen only; a mouse never swipes. A closed row has no transform; an open one sits at `translate3d(-80px, 0, 0)`. |
 | `AmountField` | `id, value, onChange, onEnter, inputRef, placeholder='0'` | The amount being typed, as a large figure grouped live (`1,250,000.5`) on the decimal keyboard, stepping down by the naira overflow rule. `value` is the canonical ungrouped string, so `parseFloat(value)` works; `inputRef` is a ref object. The edit arithmetic is `src/lib/amountInput.js`. |
+| `TimeSeries` | `label (required), history, forecast, events, low, axisLabels, variant='full'\|'compact', onScrub, width` | A balance over time: recorded history, a dashed forecast with its usual range, a rail of dated payments, a ring on the low point. 1:1 pixels, text in HTML, a text summary is built in. With `onScrub` it is a slider (hover, drag, arrow keys). Geometry and scrub logic in `src/lib/timeseries.js`. |
 
 Restyled with unchanged APIs: `Badge` (now takes `tone`), `EmptyState` (ignores `icon`), `ErrorState`, `ToastContainer`, `Skeleton`, `PageSkeleton`, `ProgressRing` (pass `color="var(--color-warn)"` etc.), `WalletCard`, `CategoryBreakdown`, `CategoryPickerList`, `CategoryPickerSheet`, `MonthRecap`, `NetWorthSparkline`, `QuickLog`, `SchemaBanner`, `ZenModeToggle`.
 
@@ -136,6 +137,18 @@ There is no free pattern argument. A haptic decorates an action that already has
 `src/lib/nav.js` is the one list. On a phone the bottom bar has five slots and no more: Daily HQ, Budget, Ledger, Goals, and More. More opens a sheet with every page that has no slot of its own, in this order: Diet, Debts, Projects, Repairs, Settings. `moreItems()` is the source for that sheet and `bottomNavItems()` for the four links; `desktopOnly` on an item means "reached through More on a phone". The sidebar lists everything. A new page gets a row in More by being added to `NAV_ITEMS` with `desktopOnly: true`; it does not get a sixth slot.
 
 Leave an open sheet for another page through `leaveSheetThen` (`src/lib/sheetNav.js`), not by closing and navigating: the sheet owns a history entry, and consuming it after the router has moved undoes the navigation.
+
+## Charts
+
+One chart primitive, `TimeSeries`; `NetWorthSparkline` is its compact form. The rules it follows, for any chart added later:
+
+- Recorded values are a solid `foreground` line. Forecasts are dashed `muted`: recorded money is ink, expected money is pencil.
+- A range is a `surface-2` fill with 1px `border` edges.
+- Rules and rails are `border`, never `surface-2` (that is 1.1:1 on a card). The zero rule is solid `border-strong`.
+- `accent` is only for money in. `warn` and `danger` appear only on the low marker, and always with words beside it that say the same thing.
+- Draw 1:1 into the measured width. No `preserveAspectRatio`, so circles stay round and 1px stays 1px; 1px lines sit on half pixels.
+- Every label is HTML laid over the drawing, at 12px or more, so the type steps and zen mode apply. Margin figures carry `.money`.
+- Scrubbing writes the crosshair straight to the DOM in the pointer event. Nothing in a chart animates: no reveal, no transition.
 
 ## Status rail
 

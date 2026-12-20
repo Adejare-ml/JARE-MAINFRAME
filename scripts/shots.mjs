@@ -12,11 +12,16 @@
  *                                      use 20:30 to see the evening panels)
  *                    [--reduced-motion]
  *                    [--open quicklog|more|kit]
+ *                    [--scrub 0..1]   (also hover the first scrubbable chart at
+ *                                      that fraction of its width and write
+ *                                      <route>-<theme>-scrub.png)
  *
  * Writes <out>/<prefix><route>-<theme>.png (the first 740px, what a phone
  * shows) and <route>-<theme>-full.png (the whole page). Starts a Vite dev
  * server on a free port unless SHOTS_URL points at one already running.
- * Also reports horizontal overflow and any text under 12px it finds.
+ * Also reports horizontal overflow, any text under 12px, and any panel whose
+ * content is wider than the panel (a Panel clips, so that never shows up as
+ * page overflow).
  *
  * --reduced-motion takes no value and may sit anywhere, before a route too.
  * The pages run with prefers-reduced-motion: reduce and every file name
@@ -81,6 +86,12 @@ if (args.includes('--open') && !Object.hasOwn(OPENERS, openWhich ?? '')) {
   console.error(`--open takes one of: ${Object.keys(OPENERS).join(', ')}`)
   process.exit(1)
 }
+const scrubArg = opt('scrub', null)
+const scrub = scrubArg === null ? null : Number(scrubArg)
+if (scrub !== null && !(scrub >= 0 && scrub <= 1)) {
+  console.error(`--scrub takes a fraction from 0 to 1, not "${scrubArg}"`)
+  process.exit(1)
+}
 
 /** Today in Lagos at the given HH:MM, as an absolute instant (Lagos is UTC+1, no DST). */
 function lagosInstant(hhmm) {
@@ -130,11 +141,15 @@ async function inspect(page) {
       if (cs.display === 'none' || cs.visibility === 'hidden' || el.closest('.sr-only')) continue
       if (parseFloat(cs.fontSize) < 12) small.push(`${el.tagName.toLowerCase()} ${cs.fontSize} "${el.textContent.trim().slice(0, 30)}"`)
     }
-    return { overflow, scrollWidth: document.documentElement.scrollWidth, small: small.slice(0, 10) }
+    const clipped = [...document.querySelectorAll('section')]
+      .filter((s) => s.scrollWidth - s.clientWidth > 1)
+      .map((s) => `${s.getAttribute('aria-label') || 'section'} (${s.scrollWidth}px in ${s.clientWidth}px)`)
+    return { overflow, scrollWidth: document.documentElement.scrollWidth, small: small.slice(0, 10), clipped }
   })
   const flags = []
   if (report.overflow) flags.push(`horizontal overflow (${report.scrollWidth}px)`)
   if (report.small.length) flags.push(`text under 12px: ${report.small.join('; ')}`)
+  if (report.clipped.length) flags.push(`clipped panel: ${report.clipped.join('; ')}`)
   return flags
 }
 
@@ -201,6 +216,19 @@ try {
       const name = `${prefix}${slug(route)}-${theme}${reducedMotion ? '-reduced' : ''}`
       await page.screenshot({ path: join(out, `${name}.png`) })
       await page.screenshot({ path: join(out, `${name}-full.png`), fullPage: true })
+
+      if (scrub !== null) {
+        // A mouse hover scrubs at once (src/lib/timeseries.js scrubReducer).
+        const chart = page.locator('[data-timeseries-plot][role="slider"]').first()
+        if ((await chart.count()) === 0) {
+          console.warn(`  [scrub] no scrubbable chart on ${route}`)
+        } else {
+          await chart.scrollIntoViewIfNeeded()
+          const box = await chart.boundingBox()
+          await page.mouse.move(box.x + box.width * scrub, box.y + box.height / 2)
+          await page.screenshot({ path: join(out, `${name}-scrub.png`) })
+        }
+      }
 
       const flags = await inspect(page)
       problems += flags.length
