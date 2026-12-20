@@ -263,12 +263,65 @@ matches (a test fails until you do). The function's own tests run with
 
 | Workflow | When | Needs |
 |---|---|---|
-| Deploy Diet Functions | by hand, and on main when the functions change | `SUPABASE_ACCESS_TOKEN`, `ANTHROPIC_API_KEY`, the NVIDIA key, `SUPABASE_SERVICE_KEY` |
+| Deploy Diet Functions | by hand, and on main when the functions change (the learn function too) | `SUPABASE_ACCESS_TOKEN`, `ANTHROPIC_API_KEY`, the NVIDIA key, `SUPABASE_SERVICE_KEY`, optionally `YOUTUBE_API_KEY` |
 | Diet Check-in | 06:35 Lagos daily | `ANTHROPIC_API_KEY` and/or the Ollama key, the VAPID keys |
 | Diet Ollama Estimates | every 20 min, 06:00 to 23:40 Lagos | the Ollama key, the functions deployed |
 | Diet Image Test | by hand | any of the three model keys |
 
 Each key is set once, in GitHub; the deploy job copies the function keys into Supabase. See section 12 of `docs/diet-module.md`.
+
+### Learning
+
+More → Learn. Type a topic ("attention in transformers", "Docker
+multi-stage builds") and the page gives back:
+
+- **An explanation** written for how you learn: what it is (from something
+  concrete), the one idea that makes it click, a small worked example with
+  a few lines of code, common traps, one quick check, and what to learn
+  next. 300 to 600 words. NVIDIA (Nemotron, thinking off) writes it; Claude
+  Haiku is the fallback; if both fail the page says why.
+- **4 to 5 video series** from the YouTube Data API: playlists first, then
+  videos that are one part of a series, then short single videos. Nothing
+  over an hour a part, nothing under 5,000 views, ranked by like rate, one
+  pick per channel. Each row shows the channel, how many parts, the
+  typical part length and why it was picked. A model never supplies a
+  video or a link; the explanation is refused if it contains one.
+
+Every topic is kept for 30 days (`learning_topics`, migration
+`059_learning.sql`): the Recent list opens it again without a call, and
+asking again inside 30 days costs no quota. "Write it again" on a saved
+topic asks afresh. Before 059 is run the page still works, without the
+Recent list or the cache.
+
+**Until you add a YouTube key, there are no picks**: the Watch panel shows
+two plain YouTube searches ("<topic> part 1", and playlists for the topic),
+labelled as searches, not recommendations. To switch real picks on, once:
+
+1. Google Cloud Console (console.cloud.google.com), pick or create a
+   project. APIs & Services → Library → search "YouTube Data API v3" →
+   Enable.
+2. APIs & Services → Credentials → Create credentials → API key. Open the
+   key, under API restrictions choose "Restrict key" and tick only
+   YouTube Data API v3, then Save. (Free quota: 10,000 units a day; one
+   new topic uses about 310.)
+3. In GitHub: Settings → Secrets and variables → Actions → New repository
+   secret, name `YOUTUBE_API_KEY`, paste the key.
+4. Actions → Deploy Diet Functions → Run workflow. It deploys the `learn`
+   function and copies `YOUTUBE_API_KEY` (and the model keys) into the
+   Supabase function secrets.
+
+The NVIDIA key is already a GitHub secret (`NVIDIA_KEY`, read as
+`secrets.NVIDIA_KEY || secrets.NVIDIA_API_KEY` by every workflow that
+uses it) and the same deploy copies it into Supabase as `NVIDIA_API_KEY`;
+nothing to add. `059_learning.sql` is applied the usual way: by
+`migrate.yml` on merge once you have opted in, otherwise pasted into the
+Supabase SQL Editor (see "Migrations and the deploy gap"). 058 is
+reserved for another branch; 059 does not depend on it.
+
+The logic is in `src/lib/learn/` (Vitest); the function is
+`supabase/functions/learn` (`cd supabase/functions/learn && deno test --allow-env`;
+CI runs it). Optional function secrets: `LEARN_NVIDIA_MODEL`,
+`LEARN_CLAUDE_MODEL` to change a model without a code change.
 
 ## How bank alerts become transactions
 

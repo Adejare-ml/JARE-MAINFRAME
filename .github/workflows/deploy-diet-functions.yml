@@ -1,7 +1,8 @@
 name: Deploy Diet Functions
 
-# Deploys the Diet edge functions (diet-parse, diet-photo, diet-coach) to the
-# Supabase project in SUPABASE_URL, and copies their keys from GitHub
+# Deploys the Diet edge functions (diet-parse, diet-photo, diet-coach) and,
+# since the Learn page, the learn function to the Supabase project in
+# SUPABASE_URL, and copies their keys from GitHub
 # secrets into the functions' secrets, so each key is pasted once, here.
 # Runs by hand, and on main whenever the functions or the Diet code they
 # import change. Needs SUPABASE_ACCESS_TOKEN (Supabase dashboard -> Account
@@ -14,6 +15,11 @@ on:
       - supabase/functions/diet-*/**
       - supabase/functions/_shared/**
       - src/lib/diet/**
+      # Learn (README, "Learning"); the name of this workflow is kept because
+      # the README and the failure issue refer to it.
+      - supabase/functions/learn/**
+      - src/lib/learn/**
+      - src/lib/normalize.js
 
 concurrency:
   group: deploy-diet-functions
@@ -55,6 +61,8 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_KEY || secrets.NVIDIA_API_KEY }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          # Learn: real video picks. Optional; without it the page offers searches.
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
         run: |
           # Written to a file the runner deletes, so no value is on a command line or in the log.
           umask 077
@@ -62,6 +70,7 @@ jobs:
           : > "$f"
           [ -n "$ANTHROPIC_API_KEY" ] && echo "ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY" >> "$f"
           [ -n "$NVIDIA_API_KEY" ] && echo "NVIDIA_API_KEY=$NVIDIA_API_KEY" >> "$f"
+          [ -n "$YOUTUBE_API_KEY" ] && echo "YOUTUBE_API_KEY=$YOUTUBE_API_KEY" >> "$f"
           # The worker token the Ollama job sends: derived, not stored (scripts/lib/workerToken.mjs).
           [ -n "$SUPABASE_SERVICE_KEY" ] && echo "DIET_WORKER_TOKEN=$(node scripts/lib/workerToken.mjs)" >> "$f"
           if [ -s "$f" ]; then
@@ -82,9 +91,11 @@ jobs:
           supabase functions deploy diet-parse --project-ref "$PROJECT_REF" --yes
           supabase functions deploy diet-coach --project-ref "$PROJECT_REF" --yes
           supabase functions deploy diet-photo --project-ref "$PROJECT_REF" --no-verify-jwt --yes
+          # learn checks the owner's sign-in itself and sits behind the JWT check too.
+          supabase functions deploy learn --project-ref "$PROJECT_REF" --yes
       - name: Check the functions answer
         run: |
-          for f in diet-parse diet-photo diet-coach; do
+          for f in diet-parse diet-photo diet-coach learn; do
             code=$(curl -s -o /dev/null -w '%{http_code}' "$SUPABASE_URL/functions/v1/$f")
             echo "$f: GET $code"
           done
