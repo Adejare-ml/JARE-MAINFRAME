@@ -52,7 +52,7 @@ export default function SafeToSpendWorking({ isOpen, onClose, position }) {
           />
         </ListRows>
         <div className="px-4 pt-3 border-t border-border">
-          <Readout label="Safe to spend" value={p.safeToSpend || 0} />
+          <Readout label="Safe to spend" value={p.safeToSpend || 0} whole />
           {p.floored && (
             <p className="text-body-sm text-muted mt-1">The goals ask for more than the balance holds, so this stops at zero.</p>
           )}
