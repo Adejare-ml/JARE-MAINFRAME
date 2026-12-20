@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import Sheet from '../ui/Sheet'
 import { supabase } from '../../lib/supabase'
 import { toast } from '../../lib/toast'
-import { confirmBuzz } from '../../lib/haptics'
+import { haptics } from '../../lib/haptics'
 import { searchFoods, portionOptions } from '../../lib/diet/foods'
 import { sumNutrition, toNumber, round1 } from '../../lib/diet/nutrition'
 import { mealVerdict } from '../../lib/diet/verdict'
@@ -100,7 +100,7 @@ export default function AddFoodSheet({ isOpen, onClose, lib, todayLogs = [], onL
     setBasket((b) => [...b, ref])
     setPicking(null)
     setQuery('')
-    confirmBuzz()
+    haptics.confirm()
     searchRef.current?.focus()
   }
 
@@ -152,7 +152,7 @@ export default function AddFoodSheet({ isOpen, onClose, lib, todayLogs = [], onL
       const day = localDay(new Date())
       const at = /^\d{2}:\d{2}$/.test(time) ? new Date(`${day}T${time}:00+01:00`) : new Date()
       const res = await logMeal({ items: priced, slot, source: 'manual', at, settings: lib.settings, todayLogs })
-      confirmBuzz()
+      haptics.confirm()
       toast.success(`${Number(res.kcal ?? totals.kcal).toLocaleString()} kcal logged`)
       onLogged?.(res)
       onClose()
@@ -168,7 +168,7 @@ export default function AddFoodSheet({ isOpen, onClose, lib, todayLogs = [], onL
   return (
     <Sheet isOpen={isOpen} onClose={onClose} title={mode === 'save' ? 'New saved meal' : 'Add food'} desktopCenter>
       <div className="px-4 pb-4 pt-1 overflow-y-auto space-y-3">
-        <div className="flex items-center justify-between">
+        <div data-sheet-drag className="flex items-center justify-between">
           <h2 className="text-title text-foreground">{mode === 'save' ? 'New saved meal' : 'Add food'}</h2>
           <IconButton name="close" label="Close" onClick={onClose} className="-mr-3" />
         </div>

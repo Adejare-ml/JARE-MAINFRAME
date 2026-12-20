@@ -1,14 +1,18 @@
 name: Diet Ollama Estimates
 
-# The third photo estimate, from Ollama Cloud: every 20 minutes through the
-# Lagos day, reads up to three new photo meals that have no Ollama answer
-# yet and stores the answer through the diet-photo function, which re-merges
-# the meal. Added after the Diet module's Phase 4
-# (scripts/diet-ollama-estimates.mjs). The laptop worker remains an option.
+# The third photo estimate, from Ollama Cloud: reads up to three new photo
+# meals that have no Ollama answer yet and stores the answer through the
+# diet-photo function, which re-merges the meal. Added after the Diet
+# module's Phase 4 (scripts/diet-ollama-estimates.mjs). The laptop worker
+# remains an option.
+#
+# Manual only since December 2026. It ran every 20 minutes through the Lagos
+# day (about 54 runs a day), but Ollama Cloud has answered 402 (out of
+# credits) since November, so every run did nothing. To bring the schedule
+# back once the account has credits, add under `on:`
+#   schedule:
+#     - cron: '*/20 5-22 * * *'   # 06:00 to 23:40 Lagos
 on:
-  schedule:
-    # 06:00 to 23:40 Lagos (05:00 to 22:40 UTC).
-    - cron: '*/20 5-22 * * *'
   workflow_dispatch:
 
 concurrency:

@@ -21,6 +21,7 @@
 import { toDateOnly, startOfWeek, endOfWeek, startOfMonth, endOfMonth } from './queries.js'
 import { TRANSFER_CATEGORIES } from './summary.js'
 import { formatGoalAmount } from './formatters.js'
+import { addDays } from './dayMath.js'
 
 /**
  * Where generated rows start. Slots 0-9 are hand-typed -- Daily HQ writes the
@@ -619,4 +620,98 @@ export function reconcileGenerated(candidates, existing = []) {
   }
 
   return { write, kept, unchanged }
+}
+
+/**
+ * What is still to be saved on current-period savings goals, as dated outflows
+ * from the covered wallets.
+ *
+ * For the balance forecast. A save goal is money the owner has already decided
+ * will leave the spending wallets, so the forecast takes it out on the day it
+ * falls due: today for a daily goal, the Sunday for a weekly one, and for a
+ * monthly one the same weekly figure decomposeMonthly asks for, week by week,
+ * until what is left is used up.
+ *
+ * A goal measured on a covered wallet is left out: goalProgress counts credits
+ * arriving on that wallet, and money arriving in a covered wallet is not money
+ * leaving the covered total. A generated child is left out while its parent is
+ * in the set, so the same naira is not committed twice.
+ *
+ * @param {object[]} goals
+ * @param {object[]} transactions - any span; scoped to each goal's period here
+ * @param {string} today - YYYY-MM-DD
+ * @param {{liquidWalletIds?: Iterable<string>|null}} [options] - ids of the covered wallets
+ * @returns {Array<{id: string, date: string, amount: number, direction: 'out', kind: 'goal', label: string,
+ *   source: 'goal', certainty: 'firm', overdue: false, originalDate: null, meta: {goalId: string, period: string}}>}
+ */
+export function goalCommitments(goals, transactions, today, { liquidWalletIds = null } = {}) {
+  if (addDays(today, 0) === null) return []
+
+  const liquid = liquidWalletIds ? new Set(liquidWalletIds) : null
+  const rows = (transactions || []).filter(Boolean)
+
+  const considered = []
+  for (const goal of goals || []) {
+    if (!goal || goal.metric !== 'save_at_least' || goal.completed) continue
+    if (goal.plan_status && goal.plan_status !== 'active') continue
+    const window = periodWindow(goal)
+    if (!window || window.from > today || window.to < today) continue
+    considered.push({ goal, window })
+  }
+  const consideredIds = new Set(considered.map(({ goal }) => goal.id))
+
+  const events = []
+  const push = (goal, date, amount) => {
+    events.push({
+      id: `goal:${goal.id}:${date}`,
+      date,
+      amount,
+      direction: 'out',
+      kind: 'goal',
+      label: goal.title,
+      source: 'goal',
+      certainty: 'firm',
+      overdue: false,
+      originalDate: null,
+      meta: { goalId: goal.id, period: goal.period },
+    })
+  }
+
+  for (const { goal, window } of considered) {
+    if (liquid && goal.metric_wallet_id && liquid.has(goal.metric_wallet_id)) continue
+    if (goal.parent_id && goal.parent_id !== goal.id && consideredIds.has(goal.parent_id)) continue
+
+    const inPeriod = rows.filter((t) => t.transaction_date >= window.from && t.transaction_date <= window.to)
+    const progress = goalProgress(goal, inPeriod, { liquidWalletIds })
+    const remaining = Math.max(0, progress.target - progress.done)
+    if (!(remaining > 0)) continue
+
+    if (goal.period === 'weekly') {
+      push(goal, window.to, remaining)
+      continue
+    }
+    if (goal.period !== 'monthly') {
+      push(goal, today, remaining)
+      continue
+    }
+
+    const weeks = weeksRemaining(window.to, today)
+    const per = pace(goal, progress, weeks).perPeriod
+    const firstSunday = endOfWeek(new Date(`${today}T00:00:00`))
+    let date = firstSunday < window.to ? firstSunday : window.to
+    let left = remaining
+    // Built from what is left, not as `weeks` equal parts: the weekly figure is
+    // rounded up, so the last part is whatever remains and the parts always
+    // sum to `remaining`. The month end takes everything still left.
+    for (let i = 0; i < 6 && left > 0; i++) {
+      const amount = date >= window.to ? left : Math.min(per, left)
+      push(goal, date, amount)
+      left -= amount
+      if (date >= window.to) break
+      const next = addDays(date, 7)
+      date = next < window.to ? next : window.to
+    }
+  }
+
+  return events
 }

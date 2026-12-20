@@ -9,7 +9,7 @@ import IconButton from '../ui/IconButton'
 import Icon from '../ui/Icon'
 import StatusDot from '../ui/StatusDot'
 import { toast } from '../../lib/toast'
-import { confirmBuzz } from '../../lib/haptics'
+import { haptics } from '../../lib/haptics'
 import { dayTotals, remaining, SLOTS, SLOT_LABELS, localTime, slotForHour, localHour, normaliseSlot } from '../../lib/diet/totals'
 import { sumNutrition, round1 } from '../../lib/diet/nutrition'
 import { priceItems, logMeal, deleteMeal, isSealedPhotoMeal } from './api'
@@ -44,7 +44,7 @@ export default function DietToday({ lib, logs, onChanged, onAdd, onOpenSettings,
       if (items.length === 0) throw new Error('This saved meal names foods that no longer exist')
       const slot = saved.meal_slot || slotForHour(localHour())
       const res = await logMeal({ items, slot, source: 'saved', settings, todayLogs: logs, savedMealId: saved.id })
-      confirmBuzz()
+      haptics.confirm()
       toast.success(`${saved.name}: ${Number(res.kcal).toLocaleString()} kcal`, {
         action: res.id ? { label: 'Undo', onClick: () => remove(res.id, true) } : null,
       })

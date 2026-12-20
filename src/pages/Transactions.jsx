@@ -29,13 +29,13 @@ import { validateCorrection, isMissingFunctionError } from '../lib/corrections'
 import { ruleFromTransaction, findMatchingRule, likeLiteral, ruleExplanation } from '../lib/categoryRules'
 import { hasColumn } from '../lib/schema'
 import { pendingTransactions } from '../lib/pendingTransactions'
-import { confirmBuzz } from '../lib/haptics'
-import { resolveSwipe } from '../lib/swipeGesture'
+import { haptics } from '../lib/haptics'
 import CategoryPickerSheet from '../components/ui/CategoryPickerSheet'
 import Icon from '../components/ui/Icon'
 import PageHeader from '../components/ui/PageHeader'
 import Panel from '../components/ui/Panel'
 import ListRow, { ListRows } from '../components/ui/ListRow'
+import SwipeRow from '../components/ui/SwipeRow'
 import Money from '../components/ui/Money'
 import Badge from '../components/ui/Badge'
 import Label from '../components/ui/Label'
@@ -96,7 +96,6 @@ export default function Transactions() {
   // null. One at a time, same reasoning as expandedId -- a second row
   // sliding open mid-swipe on another would be confusing, not helpful.
   const [revealedId, setRevealedId] = useState(null)
-  const swipeStart = useRef(null)
   const [hasMore, setHasMore] = useState(false)
   const [unreviewedCount, setUnreviewedCount] = useState(0)
   const [pageError, setPageError] = useState(null)
@@ -511,32 +510,6 @@ export default function Transactions() {
   }
 
   /**
-   * Swipe-left reveals the row's Void button; swipe-right (or a tap, see
-   * handleRowClick) closes it again. Resolved once on release rather than
-   * dragged live -- src/lib/swipeGesture.js's own thresholds are what keep
-   * this from firing on a scroll or the tap-to-expand gesture, and a
-   * two-state reveal (shown/not shown) needs no live tracking to get that
-   * right.
-   *
-   * Inert whenever another gesture already owns the row: select mode (row
-   * taps toggle selection instead) and an expanded row (its own buttons and
-   * inputs must get every pointer event, not a swipe layered underneath).
-   */
-  const handleSwipeStart = (e) => {
-    if (selectMode) return
-    swipeStart.current = { x: e.clientX, y: e.clientY, t: e.timeStamp }
-  }
-  const handleSwipeEnd = (txn) => (e) => {
-    const start = swipeStart.current
-    swipeStart.current = null
-    if (!start || selectMode || expandedId === txn.id) return
-
-    const direction = resolveSwipe(start, { x: e.clientX, y: e.clientY, t: e.timeStamp })
-    if (direction === 'left') setRevealedId(txn.id)
-    else if (direction === 'right' && revealedId === txn.id) setRevealedId(null)
-  }
-
-  /**
    * Write a correction, through the RPC when it exists.
    *
    * The RPC is not ceremony. A manual row moved its wallet balance when it was
@@ -685,7 +658,7 @@ export default function Transactions() {
         voided: true,
       })
 
-      confirmBuzz()
+      haptics.warn()
       toast.success('Transaction voided', {
         duration: 5000,
         action: { label: 'Undo', onClick: () => handleUnvoid(txn) },
@@ -1021,129 +994,146 @@ export default function Transactions() {
 
             const isRevealed = revealedId === t.id && !selectMode
 
-            return (
-              <div key={t.id} className={`relative overflow-hidden ${isNewRow(t.id) ? 'row-enter' : ''}`}>
-                {/* Sits behind the Main Row, exposed only once that row has
-                    been swiped left -- see handleSwipeStart/End. A tap here
-                    reuses the exact same one-tap-plus-Undo-toast handleVoid
-                    every other Void button in this page already calls, so a
-                    false-positive swipe costs nothing worse than an easily
-                    undone void. */}
-                {!selectMode && hasColumn('transactions.voided') && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const act = t.voided ? handleUnvoid : handleVoid
-                      act(t)
-                      setRevealedId(null)
-                    }}
-                    disabled={updating}
-                    aria-hidden={!isRevealed}
-                    tabIndex={isRevealed ? 0 : -1}
-                    className={`absolute inset-y-0 right-0 w-20 flex items-center justify-center text-body-sm font-semibold disabled:opacity-50 ${
-                      t.voided ? 'bg-accent text-on-accent' : 'bg-danger text-on-accent'
+            // Sits behind the main row, uncovered only once that row has been
+            // swiped left (SwipeRow). A tap here reuses the exact same
+            // one-tap-plus-Undo-toast handleVoid every other Void button in
+            // this page already calls, so a false-positive swipe costs
+            // nothing worse than an easily undone void.
+            const voidButton = (
+              <button
+                type="button"
+                onClick={() => {
+                  const act = t.voided ? handleUnvoid : handleVoid
+                  act(t)
+                  setRevealedId(null)
+                }}
+                disabled={updating}
+                aria-hidden={!isRevealed}
+                tabIndex={isRevealed ? 0 : -1}
+                className={`w-full flex items-center justify-center text-body-sm font-semibold disabled:opacity-50 ${
+                  t.voided ? 'bg-accent text-on-accent' : 'bg-danger text-on-accent'
+                }`}
+              >
+                {t.voided ? 'Restore' : 'Void'}
+              </button>
+            )
+
+            // The main row. Composed here rather than with ListRow: it sits
+            // inside the SwipeRow and carries the inline editor below it.
+            // SwipeRow moves it; the row itself has no transform or
+            // transition of its own, so selecting or expanding changes its
+            // surface at once.
+            const mainRow = (
+              <div
+                role="button"
+                tabIndex={0}
+                aria-expanded={expandedId === t.id}
+                aria-pressed={selectMode ? isSelected : undefined}
+                onClick={() => handleRowClick(t)}
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget) return
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    handleRowClick(t)
+                  }
+                }}
+                className={`relative flex items-center gap-3 px-3 py-2 min-h-14 cursor-pointer ${
+                  isSelected || isExpanded ? 'bg-surface-2 press-surface' : 'bg-card press-surface'
+                }`}
+              >
+                {selectMode && (
+                  <span
+                    aria-hidden="true"
+                    className={`w-6 h-6 shrink-0 rounded-chip border-2 flex items-center justify-center ${
+                      isSelected ? 'bg-accent border-accent text-on-accent' : 'border-border text-transparent'
                     }`}
                   >
-                    {t.voided ? 'Restore' : 'Void'}
-                  </button>
+                    <Icon name="check" size={14} />
+                  </span>
                 )}
+                <CategoryMark category={t.category} />
 
-                {/* Main Row. Composed here rather than with ListRow: it
-                    carries the swipe handlers, the reveal transform and the
-                    inline editor below it. */}
-                <div
-                  role="button"
-                  tabIndex={0}
-                  aria-expanded={expandedId === t.id}
-                  aria-pressed={selectMode ? isSelected : undefined}
-                  onClick={() => handleRowClick(t)}
-                  onKeyDown={(e) => {
-                    if (e.target !== e.currentTarget) return
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault()
-                      handleRowClick(t)
-                    }
-                  }}
-                  onPointerDown={handleSwipeStart}
-                  onPointerUp={handleSwipeEnd(t)}
-                  style={{
-                    transform: isRevealed ? 'translateX(-5rem)' : undefined,
-                    transition: 'transform var(--dur-state) var(--ease-out), background-color var(--dur-state) var(--ease-standard)',
-                  }}
-                  className={`relative flex items-center gap-3 px-3 py-2 min-h-14 cursor-pointer ${
-                    isSelected || isExpanded ? 'bg-surface-2' : 'bg-card hover:bg-surface-2'
-                  }`}
-                >
-                  {selectMode && (
-                    <span
-                      aria-hidden="true"
-                      className={`w-6 h-6 shrink-0 rounded-chip border-2 flex items-center justify-center ${
-                        isSelected ? 'bg-accent border-accent text-on-accent' : 'border-border text-transparent'
-                      }`}
-                    >
-                      <Icon name="check" size={14} />
-                    </span>
-                  )}
-                  <CategoryMark category={t.category} />
-
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <p className="text-body text-foreground truncate min-w-0">
-                        {t.description || t.category}
-                      </p>
-                      {t.want_or_need && (
-                        <span className="shrink-0">
-                          <Badge label={t.want_or_need} />
-                        </span>
-                      )}
-                      {t.debt_id && (
-                        <span className="min-w-0 max-w-[140px] truncate" title="Counts toward this debt">
-                          <Badge label={`Debt · ${debtNames[t.debt_id] || 'Debt'}`} />
-                        </span>
-                      )}
-                    </div>
-                    {/* The date is the group header above; the line under the
-                        title says what it was and which wallet it moved. */}
-                    <p className="text-body-sm text-muted truncate">
-                      {t.category} · {walletName}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <p className="text-body text-foreground truncate min-w-0">
+                      {t.description || t.category}
                     </p>
-                    {/* Where the row came from: the source and the time the
-                        bank (or the hand-log) stamped on it. */}
-                    <Provenance source={t.source} at={t.transaction_time} />
-                    {/* Why it landed on this category -- the audit's own
-                        reasoning, or the rule that filed it, folded into
-                        one string by the ingest function. Shown on every row that has
-                        one, not only unreviewed ones: a category chosen
-                        with high confidence is still a change the AI made,
-                        and "never a silent change" means it stays visible
-                        even once you are not being asked to double-check it. */}
-                    {t.explanation && (
-                      <p className="flex items-center gap-1.5 mt-0.5 text-body-sm text-muted-dim min-w-0" title={t.explanation}>
-                        <Icon name="info" size={14} className="shrink-0" />
-                        <span className="truncate">{t.explanation}</span>
-                      </p>
+                    {t.want_or_need && (
+                      <span className="shrink-0">
+                        <Badge label={t.want_or_need} />
+                      </span>
                     )}
-                  </div>
-
-                  <div className="shrink-0 flex flex-col items-end gap-1 text-right">
-                    <Money
-                      amount={isCredit ? Number(t.amount) : -Number(t.amount)}
-                      sign={isCredit}
-                      tone={isCredit ? 'positive' : 'default'}
-                    />
-                    {(isUnreviewed || (t.confidence && t.confidence !== 'HIGH')) && (
-                      <span className="flex items-center gap-1">
-                        {/* How sure the parser was. Shown only when it is not
-                            HIGH: a chip on every row is decoration, a chip on
-                            the doubtful ones is a signal. */}
-                        {t.confidence && t.confidence !== 'HIGH' && (
-                          <Badge label={t.confidence} tone={t.confidence === 'LOW' ? 'danger' : 'warn'} />
-                        )}
-                        {isUnreviewed && <Badge label="Review" tone="warn" />}
+                    {t.debt_id && (
+                      <span className="min-w-0 max-w-[140px] truncate" title="Counts toward this debt">
+                        <Badge label={`Debt · ${debtNames[t.debt_id] || 'Debt'}`} />
                       </span>
                     )}
                   </div>
+                  {/* The date is the group header above; the line under the
+                      title says what it was and which wallet it moved. */}
+                  <p className="text-body-sm text-muted truncate">
+                    {t.category} · {walletName}
+                  </p>
+                  {/* Where the row came from: the source and the time the
+                      bank (or the hand-log) stamped on it. */}
+                  <Provenance source={t.source} at={t.transaction_time} />
+                  {/* Why it landed on this category -- the audit's own
+                      reasoning, or the rule that filed it, folded into
+                      one string by the ingest function. Shown on every row that has
+                      one, not only unreviewed ones: a category chosen
+                      with high confidence is still a change the AI made,
+                      and "never a silent change" means it stays visible
+                      even once you are not being asked to double-check it. */}
+                  {t.explanation && (
+                    <p className="flex items-center gap-1.5 mt-0.5 text-body-sm text-muted-dim min-w-0" title={t.explanation}>
+                      <Icon name="info" size={14} className="shrink-0" />
+                      <span className="truncate">{t.explanation}</span>
+                    </p>
+                  )}
                 </div>
+
+                <div className="shrink-0 flex flex-col items-end gap-1 text-right">
+                  <Money
+                    amount={isCredit ? Number(t.amount) : -Number(t.amount)}
+                    sign={isCredit}
+                    tone={isCredit ? 'positive' : 'default'}
+                  />
+                  {(isUnreviewed || (t.confidence && t.confidence !== 'HIGH')) && (
+                    <span className="flex items-center gap-1">
+                      {/* How sure the parser was. Shown only when it is not
+                          HIGH: a chip on every row is decoration, a chip on
+                          the doubtful ones is a signal. */}
+                      {t.confidence && t.confidence !== 'HIGH' && (
+                        <Badge label={t.confidence} tone={t.confidence === 'LOW' ? 'danger' : 'warn'} />
+                      )}
+                      {isUnreviewed && <Badge label="Review" tone="warn" />}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )
+
+            return (
+              <div key={t.id} className={`relative overflow-hidden ${isNewRow(t.id) ? 'row-enter' : ''}`}>
+                {/* Swipe left to uncover Void; swipe right, or tap the row
+                    (handleRowClick), to cover it again. The row follows the
+                    finger: src/lib/swipeGesture.js holds the thresholds that
+                    keep this from firing on a scroll or on tap-to-expand.
+
+                    Inert whenever another gesture already owns the row:
+                    select mode (row taps toggle selection instead) and an
+                    expanded row (its own buttons and inputs must get every
+                    pointer event, not a swipe layered underneath). Inert too
+                    without the `voided` column, where there is no action to
+                    uncover. */}
+                <SwipeRow
+                  revealed={isRevealed}
+                  onRevealChange={(open) => setRevealedId(open ? t.id : null)}
+                  disabled={selectMode || expandedId === t.id || !hasColumn('transactions.voided')}
+                  action={!selectMode && hasColumn('transactions.voided') ? voidButton : null}
+                >
+                  {mainRow}
+                </SwipeRow>
 
                 {/* Expanded Details & Editor */}
                 {isExpanded && (
@@ -1333,7 +1323,7 @@ export default function Transactions() {
       {/* Bulk bar. Sticks above the bottom nav so the count stays visible while
           scrolling to pick more rows. */}
       {selectMode && selectedIds.size > 0 && (
-        <div className="fixed bottom-20 left-0 right-0 z-40 px-4">
+        <div className="fixed bottom-[calc(var(--nav-height)+1.5rem)] left-0 right-0 z-40 px-4">
           <div className="max-w-3xl mx-auto">
             <Panel
               label={`${selectedIds.size} selected`}

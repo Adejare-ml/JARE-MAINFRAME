@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { supabase } from '../../lib/supabase'
 import { toast } from '../../lib/toast'
-import { confirmBuzz } from '../../lib/haptics'
+import { haptics } from '../../lib/haptics'
 import { toDateOnly } from '../../lib/queries'
 import { isMissingFunctionError } from '../../lib/corrections'
 import { prepareImage, captureFrame, isSupportedImage } from '../../lib/imagePrep'
@@ -354,7 +354,7 @@ export default function MealCapture({ isOpen, onClose, onLogged, initialMode = '
         throw error
       }
       const kcal = data?.calories ?? sumCalories(cleaned)
-      confirmBuzz()
+      haptics.confirm()
       toast.success(`${Number(kcal).toLocaleString()} kcal logged`)
       setJustLogged(true)
       onLogged?.(data)

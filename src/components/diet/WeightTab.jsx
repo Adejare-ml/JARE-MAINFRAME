@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { supabase } from '../../lib/supabase'
 import { toast } from '../../lib/toast'
-import { confirmBuzz } from '../../lib/haptics'
+import { haptics } from '../../lib/haptics'
 import { buildSparkline } from '../../lib/sparkline'
 import { formatDate } from '../../lib/formatters'
 import { localDay, addDays } from '../../lib/diet/totals'
@@ -66,7 +66,7 @@ export default function WeightTab({ onChanged }) {
       toast.error('Not saved: ' + err.message)
       return
     }
-    confirmBuzz()
+    haptics.confirm()
     toast.success(`${round1(w)} kg logged`)
     setKg('')
     load()

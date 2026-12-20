@@ -16,6 +16,7 @@ import {
   REPO_METRIC,
   staleGoals,
   rolledTargetDate,
+  goalCommitments,
 } from '../src/lib/planning.js'
 
 /** August 2026: the 1st is a Saturday, the 10th a Monday, the 31st a Monday. */
@@ -855,5 +856,198 @@ describe('staleGoals / rolledTargetDate', () => {
     expect(rolledTargetDate({ period: 'monthly' }, today)).toBe('2026-11-01')
     expect(rolledTargetDate({ period: 'weekly' }, today)).toBe('2026-11-02')
     expect(rolledTargetDate({ period: 'daily' }, today)).toBe(today)
+  })
+})
+
+describe('goalCommitments', () => {
+  /**
+   * Friday 18 Dec 2026: the week is Mon 14 to Sun 20. weeksRemaining counts two
+   * weeks from here to the 31st (the same figure the generated weekly goal is
+   * divided by), and three from Friday the 11th.
+   */
+  const today = '2026-12-18'
+  const WEEK = '2026-12-14'
+  const MONTH = '2026-12-01'
+  const liquid = new Set(['gt', 'opay', 'cash'])
+  const goal = (o = {}) => ({ id: 'g1', title: 'Emergency fund', metric: 'save_at_least', period: 'weekly', target_date: WEEK, target_amount: 20000, completed: false, ...o })
+  const saved = (date, amount, o = {}) => ({ id: `s-${date}-${amount}`, type: 'debit', category: 'Savings Transfer', wallet_id: 'gt', transaction_date: date, amount, ...o })
+  const run = (goals, rows = [], options = { liquidWalletIds: liquid }) => goalCommitments(goals, rows, today, options)
+  const brief = (e) => [e.date, e.amount]
+  const sum = (events) => events.reduce((s, e) => s + e.amount, 0)
+
+  it('a weekly save goal with 5,000 of 20,000 done gives one 15,000 event on Sunday', () => {
+    const events = run([goal()], [saved('2026-12-15', 5000)])
+    expect(events).toEqual([
+      {
+        id: 'goal:g1:2026-12-20',
+        date: '2026-12-20',
+        amount: 15000,
+        direction: 'out',
+        kind: 'goal',
+        label: 'Emergency fund',
+        source: 'goal',
+        certainty: 'firm',
+        overdue: false,
+        originalDate: null,
+        meta: { goalId: 'g1', period: 'weekly' },
+      },
+    ])
+  })
+
+  it('counts only what was saved inside the goal period', () => {
+    // Last Sunday belongs to last week; next Monday has not happened in this week either.
+    const rows = [saved('2026-12-13', 5000), saved('2026-12-21', 4000), saved('2026-12-14', 2000), saved('2026-12-20', 1000)]
+    expect(run([goal()], rows).map(brief)).toEqual([['2026-12-20', 17000]])
+    expect(run([goal()], [saved('2026-12-15', 5000, { voided: true })]).map(brief)).toEqual([['2026-12-20', 20000]])
+  })
+
+  it('a met goal gives nothing', () => {
+    expect(run([goal()], [saved('2026-12-15', 20000)])).toEqual([])
+    expect(run([goal()], [saved('2026-12-15', 12000), saved('2026-12-16', 9000)])).toEqual([])
+    expect(run([goal({ target_amount: 0 })])).toEqual([])
+    expect(run([goal({ target_amount: null })])).toEqual([])
+  })
+
+  it('a daily goal is one event today', () => {
+    const daily = goal({ id: 'd1', period: 'daily', target_date: today, target_amount: 3000 })
+    expect(run([daily], [saved(today, 1000)])).toEqual([
+      expect.objectContaining({ id: 'goal:d1:2026-12-18', date: today, amount: 2000, meta: { goalId: 'd1', period: 'daily' } }),
+    ])
+    expect(run([goal({ id: 'd0', period: 'daily', target_date: '2026-12-17' })])).toEqual([])
+    expect(run([goal({ id: 'd2', period: 'daily', target_date: '2026-12-19' })])).toEqual([])
+  })
+
+  it('a child whose parent is in the set is skipped', () => {
+    const month = goal({ id: 'm1', title: 'House fund', period: 'monthly', target_date: MONTH, target_amount: 60000 })
+    const week = goal({ id: 'w1', parent_id: 'm1', target_amount: 20000 })
+    const day = goal({ id: 'd1', parent_id: 'w1', period: 'daily', target_date: today, target_amount: 5000 })
+    const events = run([day, week, month])
+    expect(new Set(events.map((e) => e.meta.goalId))).toEqual(new Set(['m1']))
+    expect(sum(events)).toBe(60000)
+    // With the parent gone (or closed), the child stands for itself.
+    expect(run([week]).map(brief)).toEqual([['2026-12-20', 20000]])
+    expect(run([week, { ...month, completed: true }]).map((e) => e.meta.goalId)).toEqual(['w1'])
+    expect(run([day, week]).map((e) => e.meta.goalId)).toEqual(['w1'])
+  })
+
+  it('a goal scoped to a liquid wallet gives nothing, one scoped to a savings wallet does', () => {
+    // Credits arriving on a covered wallet do not leave the covered total.
+    expect(run([goal({ metric_wallet_id: 'opay' })])).toEqual([])
+    const piggy = goal({ id: 'p1', metric_wallet_id: 'piggy' })
+    const rows = [
+      { id: 'c1', type: 'credit', category: 'Savings', wallet_id: 'piggy', transaction_date: '2026-12-16', amount: 8000 },
+      // The sending leg on the bank is not on the goal's wallet, so it is not counted twice.
+      saved('2026-12-16', 8000),
+    ]
+    expect(run([piggy], rows).map(brief)).toEqual([['2026-12-20', 12000]])
+    // The ids may come as an array, and with none given nothing is taken as liquid.
+    expect(goalCommitments([goal({ metric_wallet_id: 'opay' })], [], today, { liquidWalletIds: ['gt', 'opay'] })).toEqual([])
+    expect(goalCommitments([goal({ metric_wallet_id: 'opay' })], [], today).map(brief)).toEqual([['2026-12-20', 20000]])
+  })
+
+  it('a monthly goal splits across the remaining weeks and the parts sum to what is left', () => {
+    const month = goal({ id: 'm1', title: 'House fund', period: 'monthly', target_date: MONTH, target_amount: 100000 })
+    const even = run([month], [saved('2026-12-05', 40000)])
+    expect(even.map(brief)).toEqual([
+      ['2026-12-20', 30000],
+      ['2026-12-27', 30000],
+    ])
+    expect(even.map((e) => e.id)).toEqual(['goal:m1:2026-12-20', 'goal:m1:2026-12-27'])
+    expect(even[0].meta).toEqual({ goalId: 'm1', period: 'monthly' })
+    // Each part is the figure the generated weekly goal asks for.
+    expect(even[0].amount).toBe(decomposeMonthly(month, { done: 40000 }, today).target_amount)
+
+    // 100,000 over three weeks, a week earlier: the weekly figure rounds up to 33,334, and three of those would be 100,002.
+    const uneven = goalCommitments([month], [], '2026-12-11', { liquidWalletIds: liquid })
+    expect(uneven.map(brief)).toEqual([
+      ['2026-12-13', 33334],
+      ['2026-12-20', 33334],
+      ['2026-12-27', 33332],
+    ])
+    expect(sum(uneven)).toBe(100000)
+    expect(uneven.every((e) => e.amount > 0)).toBe(true)
+
+    // 55,001 over two weeks: 27,501 then 27,500.
+    expect(run([month], [saved('2026-12-05', 44999)]).map(brief)).toEqual([
+      ['2026-12-20', 27501],
+      ['2026-12-27', 27500],
+    ])
+  })
+
+  it('a monthly goal stops as soon as nothing is left, and never lists a zero or negative part', () => {
+    const month = goal({ id: 'm1', period: 'monthly', target_date: MONTH, target_amount: 100000 })
+    // 2 left over three weeks: 1 and 1, and no third part.
+    expect(goalCommitments([month], [saved('2026-12-05', 99998)], '2026-12-11').map(brief)).toEqual([
+      ['2026-12-13', 1],
+      ['2026-12-20', 1],
+    ])
+    for (const day of ['2026-12-01', '2026-12-06', '2026-12-11', today, '2026-12-22', '2026-12-28', '2026-12-31']) {
+      for (const done of [0, 1, 3, 49999, 66667, 99998, 99999]) {
+        const events = goalCommitments([month], [saved('2026-12-01', done)], day)
+        expect(sum(events)).toBe(100000 - done)
+        expect(events.every((e) => e.amount > 0)).toBe(true)
+        expect(new Set(events.map((e) => e.date)).size).toBe(events.length)
+        expect(events.every((e) => e.date >= day && e.date <= '2026-12-31')).toBe(true)
+      }
+    }
+  })
+
+  it('a monthly goal in the last week of the month is one event on the last day', () => {
+    const month = goal({ id: 'm1', period: 'monthly', target_date: MONTH, target_amount: 100000 })
+    expect(goalCommitments([month], [saved('2026-12-05', 40000)], '2026-12-29').map(brief)).toEqual([['2026-12-31', 60000]])
+    expect(goalCommitments([month], [], '2026-12-31').map(brief)).toEqual([['2026-12-31', 100000]])
+    // On a Sunday the first part falls today.
+    expect(goalCommitments([month], [], '2026-12-20').map(brief)).toEqual([
+      ['2026-12-20', 50000],
+      ['2026-12-27', 50000],
+    ])
+  })
+
+  it('spend_under and manual goals give nothing', () => {
+    expect(run([goal({ metric: 'spend_under' })])).toEqual([])
+    expect(run([goal({ metric: 'manual' })])).toEqual([])
+    expect(run([goal({ metric: undefined })])).toEqual([])
+    expect(run([goal({ metric: REPO_METRIC })])).toEqual([])
+  })
+
+  it('a draft and a completed goal give nothing', () => {
+    expect(run([goal({ plan_status: 'draft' })])).toEqual([])
+    expect(run([goal({ plan_status: 'rejected' })])).toEqual([])
+    expect(run([goal({ completed: true })])).toEqual([])
+    expect(run([goal({ plan_status: 'active' })])).toHaveLength(1)
+    expect(run([goal({ plan_status: null })])).toHaveLength(1)
+  })
+
+  it('a goal from last month gives nothing, nor one for a period that has not begun', () => {
+    expect(run([goal({ period: 'monthly', target_date: '2026-11-01' })])).toEqual([])
+    expect(run([goal({ period: 'monthly', target_date: '2027-01-01' })])).toEqual([])
+    expect(run([goal({ target_date: '2026-12-07' })])).toEqual([])
+    expect(run([goal({ target_date: '2026-12-21' })])).toEqual([])
+    expect(run([goal({ target_date: null })])).toEqual([])
+    expect(run([goal({ target_date: 'soon' })])).toEqual([])
+  })
+
+  it('lists goals in the order given, each with its own dates', () => {
+    const month = goal({ id: 'm1', title: 'House fund', period: 'monthly', target_date: MONTH, target_amount: 30000 })
+    const events = run([month, goal()])
+    expect(events.map((e) => [e.meta.goalId, e.date, e.amount, e.label])).toEqual([
+      ['m1', '2026-12-20', 15000, 'House fund'],
+      ['m1', '2026-12-27', 15000, 'House fund'],
+      ['g1', '2026-12-20', 20000, 'Emergency fund'],
+    ])
+  })
+
+  it('nothing and junk give [], and the input is not mutated', () => {
+    expect(goalCommitments([], [], today)).toEqual([])
+    expect(goalCommitments(null, null, today)).toEqual([])
+    expect(goalCommitments(undefined, undefined, today)).toEqual([])
+    expect(goalCommitments([null, undefined, {}], [null, undefined], today)).toEqual([])
+    expect(goalCommitments([goal()], [], 'not a date')).toEqual([])
+    expect(goalCommitments([goal()], [], null)).toEqual([])
+    const goals = [goal()]
+    const rows = [saved('2026-12-15', 5000)]
+    const before = JSON.stringify([goals, rows])
+    run(goals, rows)
+    expect(JSON.stringify([goals, rows])).toBe(before)
   })
 })

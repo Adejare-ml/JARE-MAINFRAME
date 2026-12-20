@@ -18,7 +18,7 @@ import Segmented from '../components/ui/Segmented'
 import StatusDot from '../components/ui/StatusDot'
 import Icon from '../components/ui/Icon'
 import { Field, Input } from '../components/ui/Field'
-import { confirmBuzz } from '../lib/haptics'
+import { haptics } from '../lib/haptics'
 import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh'
 import { hasColumn } from '../lib/schema'
 import { toDateOnly } from '../lib/queries'
@@ -154,7 +154,7 @@ export default function Repairs() {
         : await supabase.from('repairs').insert({ ...payload, status: 'pending' })
       if (error) throw error
 
-      confirmBuzz()
+      haptics.confirm()
       toast.success(editing ? 'Updated' : 'Added')
       fetchRepairs()
       setJustSaved(true)
@@ -182,7 +182,7 @@ export default function Repairs() {
       .eq('id', repair.id)
     if (error) toast.error('Failed to update: ' + error.message)
     else {
-      if (status === 'done') confirmBuzz()
+      if (status === 'done') haptics.confirm()
       toast.success(STATUSES.find((s) => s.value === status)?.label || status)
       fetchRepairs()
     }
@@ -348,7 +348,7 @@ export default function Repairs() {
       {/* Add / Edit */}
       <Sheet isOpen={showModal} onClose={() => setShowModal(false)} title={editing ? 'Edit repair' : 'New repair'} desktopCenter>
         <form onSubmit={handleSave} className={`p-4 space-y-4 overflow-y-auto ${shake ? 'animate-shake' : ''}`}>
-          <div className="flex items-center justify-between gap-3">
+          <div data-sheet-drag className="flex items-center justify-between gap-3">
             <h2 className="text-title text-foreground">{editing ? 'Edit repair' : 'New repair'}</h2>
             <IconButton name="close" label="Close" onClick={() => setShowModal(false)} className="-mr-3" />
           </div>

@@ -5,6 +5,7 @@ import CategoryBreakdown from '../components/ui/CategoryBreakdown'
 import ErrorState from '../components/ui/ErrorState'
 import EmptyState from '../components/ui/EmptyState'
 import NetWorthSparkline from '../components/ui/NetWorthSparkline'
+import ForecastPanel from '../components/budget/ForecastPanel'
 import MonthRecap from '../components/ui/MonthRecap'
 import { BudgetSkeleton } from '../components/ui/PageSkeleton'
 import { openQuickLog } from '../components/ui/QuickLog'
@@ -349,6 +350,8 @@ export default function Budget() {
           </div>
         )}
       </Panel>
+
+      {isCurrent && <ForecastPanel wallets={wallets} />}
 
       {/* Wallets */}
       <Panel label="Wallets" meta={`${activeWallets.length} active`} flush>

@@ -14,7 +14,13 @@
  *
  * Rail scenarios: `?fixture=ok|attention|failing|stale|never|offline|nomigration`
  * pick what sync_runs says (default ok). `offline` makes the sync_runs read fail.
+ *
+ * The ledger behind the last ten days is generated back to 95 days by
+ * src/dev/forecastFixture.js, with daily wallet snapshots derived from it, so
+ * the Balance ahead panel has history, a detected salary and a checked past.
  */
+
+import { buildForecastFixture } from './forecastFixture'
 
 const KEY = 'jare_fixture'
 
@@ -80,7 +86,7 @@ function syncRuns(scenario) {
 function buildTables(scenario) {
   const today = ymd(new Date())
   const wallets = [
-    { id: uuid(1), name: 'GTBank', type: 'bank', balance: 182450.75, is_active: true, account_last4: '4821', alert_sender: 'gens@gtbank.com', balance_as_of: isoAt(0, 9, 41) },
+    { id: uuid(1), name: 'GTBank', type: 'bank', balance: 482450.75, is_active: true, account_last4: '4821', alert_sender: 'gens@gtbank.com', balance_as_of: isoAt(0, 9, 41) },
     { id: uuid(2), name: 'OPay', type: 'mobile', balance: 23910, is_active: true, account_last4: '0912', alert_sender: 'no-reply@opay-nigeria.com', balance_as_of: isoAt(-1, 18, 2) },
     { id: uuid(3), name: 'Cash', type: 'cash', balance: 6500, is_active: true },
     { id: uuid(4), name: 'PiggyVest', type: 'savings', balance: 410000, is_active: true },
@@ -119,7 +125,7 @@ function buildTables(scenario) {
     tx(-1, 'debit', 1800, 'Dining Out', 'Suya, Area 11', 2, '20:05:00', 'manual'),
     tx(-1, 'debit', 6800, 'Electricity', 'AEDC prepaid token', 0, '10:30:00'),
     tx(-2, 'debit', 52000, 'Rent', 'Service charge, Q4', 0, '12:00:00'),
-    tx(-3, 'credit', 420000, 'Salary', 'November salary', 0, '09:00:00', 'gtbank', { category: 'Transfer In' }),
+    tx(-3, 'credit', 420000, 'Salary', 'November salary', 0, '09:00:00', 'gtbank', { category: 'Cash Received', recipient: 'Halden Ltd' }),
     tx(-4, 'debit', 9500, 'Pharmacy', 'MedPlus', 1, '16:40:00', 'opay'),
     tx(-5, 'debit', 3200, 'Transport', 'Fuel, Total Garki', 2, '07:50:00', 'manual'),
     tx(-6, 'debit', 12000, 'Subscriptions', 'Netflix and Spotify', 0, '06:00:00'),
@@ -129,6 +135,11 @@ function buildTables(scenario) {
   ]
   // Recurring bill pattern for UpcomingBills: DSTV monthly.
   for (const back of [27, 57, 87]) transactions.push(tx(-back, 'debit', 15700, 'Subscriptions', 'DSTV Compact', 0, '08:00:00'))
+
+  // Three months of ledger in live shapes behind the rows above, and daily
+  // balances that agree with it (the forecast's history and its backtest).
+  const generated = buildForecastFixture({ today, wallets, recentRows: transactions })
+  transactions.push(...generated.transactions)
 
   const week = mondayOf(new Date())
   const goals = [
@@ -147,6 +158,9 @@ function buildTables(scenario) {
 
   const debts = [
     { id: uuid(500), counterparty: 'Ada (Ajo circle)', kind: 'ajo', direction: 'owe', amount: 50000, due_date: ymd(dayOffset(2)), settled: false, created_at: isoAt(-60, 9) },
+    // Both more than 7 days out, so Daily HQ's attention list does not change.
+    { id: uuid(501), counterparty: 'Wuse market esusu', kind: 'ajo', direction: 'i_owe', contribution: 30000, cycle_size: 10, cycle_position: 4, due_date: ymd(dayOffset(9)), payout_date: ymd(dayOffset(24)), principal: 0, amount_paid: 0, settled: false, created_at: isoAt(-90, 9) },
+    { id: uuid(502), counterparty: 'Chuka', kind: 'loan', direction: 'i_owe', principal: 120000, amount_paid: 40000, monthly_payment: 20000, due_date: ymd(dayOffset(12)), settled: false, created_at: isoAt(-120, 9) },
   ]
 
   return {
@@ -171,6 +185,7 @@ function buildTables(scenario) {
         ],
       },
     ],
+    wallet_snapshots: generated.snapshots,
     sync_runs: syncRuns(scenario),
     push_subscriptions: [{ id: uuid(600), endpoint: 'https://push.example/1' }],
     discovered_accounts: [],
@@ -218,7 +233,7 @@ function matches(row, filters) {
 }
 
 function builder(tables, table, opts = {}) {
-  const state = { filters: [], order: [], limit: null, single: null, head: false, count: false, write: false }
+  const state = { filters: [], order: [], limit: null, range: null, single: null, head: false, count: false, write: false }
   const api = {
     select(_cols, o = {}) {
       if (o.head) state.head = true
@@ -244,7 +259,7 @@ function builder(tables, table, opts = {}) {
     match() { return api },
     contains() { return api },
     textSearch() { return api },
-    range() { return api },
+    range(from, to) { state.range = [from, to]; return api },
     order(c, o = {}) { state.order.push([c, o.ascending !== false]); return api },
     limit(n) { state.limit = n; return api },
     maybeSingle() { state.single = 'maybe'; return api },
@@ -260,6 +275,7 @@ function builder(tables, table, opts = {}) {
     for (const [col, asc] of [...state.order].reverse()) {
       rows = [...rows].sort((a, b) => (a[col] === b[col] ? 0 : (a[col] > b[col] ? 1 : -1) * (asc ? 1 : -1)))
     }
+    if (state.range) rows = rows.slice(state.range[0], state.range[1] + 1)
     if (state.limit != null) rows = rows.slice(0, state.limit)
     const count = state.count ? rows.length : null
     if (state.head) return { data: null, error: null, count }

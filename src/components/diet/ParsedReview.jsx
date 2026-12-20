@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { toast } from '../../lib/toast'
-import { confirmBuzz } from '../../lib/haptics'
+import { haptics } from '../../lib/haptics'
 import { scaleItem } from '../../lib/diet/parse'
 import { sumNutrition, round1, toNumber } from '../../lib/diet/nutrition'
 import { mealVerdict } from '../../lib/diet/verdict'
@@ -75,7 +75,7 @@ export default function ParsedReview({ entry, text, source, lib, todayLogs = [],
         const res = await onConfirm(items, { slot, verdict: preview.verdict, reason: preview.reason, edited: items.some((i) => i.edited) || items.length !== entry.items.length })
         // Phase 4: the coach's verdict, in the background.
         if (res?.id && needsCoach({ source }) && hasColumn('meal_logs.coach')) coachMeal(res.id)
-        confirmBuzz()
+        haptics.confirm()
         toast.success(`${Number(res?.kcal ?? totals.kcal).toLocaleString()} kcal logged`)
         onDone?.(res)
       } catch (err) {
@@ -106,7 +106,7 @@ export default function ParsedReview({ entry, text, source, lib, todayLogs = [],
           text,
         )
       }
-      confirmBuzz()
+      haptics.confirm()
       const parts = []
       if (logged) parts.push(`${Number(logged.kcal).toLocaleString()} kcal logged`)
       if (keptPantry.length) parts.push(`pantry updated (${keptPantry.length})`)

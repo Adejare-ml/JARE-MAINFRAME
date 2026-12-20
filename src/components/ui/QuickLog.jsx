@@ -1,15 +1,16 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { supabase } from '../../lib/supabase';
 import { toast } from '../../lib/toast';
 import { groupedCategories } from '../../lib/categories';
 import { formatNairaSigned } from '../../lib/formatters';
 import { toDateOnly } from '../../lib/queries';
 import { pendingTransactions } from '../../lib/pendingTransactions';
-import { confirmBuzz } from '../../lib/haptics';
+import { haptics } from '../../lib/haptics';
 import { isMissingFunctionError } from '../../lib/corrections';
 import { isValidDate } from '../../lib/normalize';
 import { transferCategories, validateTransfer } from '../../lib/transfers';
 import Sheet from './Sheet';
+import AmountField from './AmountField';
 import Button from './Button';
 import IconButton from './IconButton';
 import Icon from './Icon';
@@ -36,6 +37,11 @@ const STEPS = {
 // openQuickLog('debit'|'credit'|'transfer') instead of mounting their own
 // copy -- the component renders its own floating action button when closed,
 // so a second instance would put a second FAB on screen.
+//
+// Every way in (the button, this opener) goes through `open` in the
+// component, which clears the last entry first: the form is reset when the
+// sheet is asked for, not when it closes, so nothing snaps back to step one
+// while the sheet is still on its way out.
 //
 // `preset.debt` opens the sheet as a repayment of that debt: the category
 // and note are filled in, the category step is skipped, and the row is
@@ -79,6 +85,8 @@ export default function QuickLog() {
   // morph into a checkmark instead of the sheet just vanishing.
   const [justLogged, setJustLogged] = useState(false);
 
+  const amountRef = useRef(null);
+
   const isTransfer = type === 'transfer';
   const today = toDateOnly(new Date());
 
@@ -86,25 +94,15 @@ export default function QuickLog() {
     if (isOpen) {
       setSubmissionId(crypto.randomUUID());
       fetchWallets();
-    } else {
-      resetForm();
     }
   }, [isOpen]);
 
+  // The amount step opens with the keyboard up. A passive effect here in the
+  // parent runs after Sheet's own (useDismissable focuses the panel), so the
+  // field is what ends up focused; `preventScroll` keeps the page still.
   useEffect(() => {
-    openListener = (openType, preset = {}) => {
-      setType(MODES.includes(openType) ? openType : 'debit');
-      if (preset?.debt?.id) {
-        setLinkedDebt(preset.debt);
-        setCategory('Loan Repayment');
-        setNote(`Repayment -- ${preset.debt.counterparty || ''}`.trim());
-      }
-      setIsOpen(true);
-    };
-    return () => {
-      openListener = null;
-    };
-  }, []);
+    if (isOpen && step === STEPS.AMOUNT) amountRef.current?.focus({ preventScroll: true });
+  }, [isOpen, step]);
 
   const fetchWallets = async () => {
     setIsLoadingWallets(true);
@@ -141,6 +139,27 @@ export default function QuickLog() {
     setJustLogged(false);
   };
 
+  /** Open the sheet on a clean form; `preset.debt` makes it a repayment. */
+  const open = (openType = 'debit', preset = {}) => {
+    resetForm();
+    setType(MODES.includes(openType) ? openType : 'debit');
+    if (preset?.debt?.id) {
+      setLinkedDebt(preset.debt);
+      setCategory('Loan Repayment');
+      setNote(`Repayment -- ${preset.debt.counterparty || ''}`.trim());
+    }
+    setIsOpen(true);
+  };
+
+  // Registered after every render, so openQuickLog always reaches the
+  // current `open`.
+  useEffect(() => {
+    openListener = open;
+    return () => {
+      openListener = null;
+    };
+  });
+
   // A repayment has its category already, so the sheet steps straight from
   // the amount to the wallet and back again.
   const handleNext = () => setStep((s) => (linkedDebt && s === STEPS.AMOUNT ? STEPS.WALLET : s + 1));
@@ -159,15 +178,15 @@ export default function QuickLog() {
   };
 
   const finishLogged = (message) => {
-    confirmBuzz();
+    haptics.confirm();
     toast.success(message);
     // A brief checkmark before the sheet closes, rather than it just
     // vanishing -- long enough to read as a confirmation, short enough to
-    // still feel instant.
+    // still feel instant. It stays through the exit; the reset on the next
+    // open clears it.
     setJustLogged(true);
     setTimeout(() => {
       setIsOpen(false);
-      setJustLogged(false);
     }, 220);
   };
 
@@ -303,19 +322,6 @@ export default function QuickLog() {
     }
   };
 
-  if (!isOpen) {
-    return (
-      <button
-        type="button"
-        onClick={() => setIsOpen(true)}
-        className="press fixed bottom-20 right-4 lg:bottom-8 lg:right-8 z-40 bg-accent text-on-accent w-14 h-14 rounded-full flex items-center justify-center"
-        aria-label="Quick log"
-      >
-        <Icon name="plus" size={26} />
-      </button>
-    );
-  }
-
   const MODE_OPTIONS = [
     { value: 'debit', label: 'Debit' },
     { value: 'credit', label: 'Credit' },
@@ -355,19 +361,15 @@ export default function QuickLog() {
         <Label as="label" htmlFor="quicklog-amount" className="mb-2">
           {isTransfer ? 'Amount to move' : 'Amount'}
         </Label>
-        <div className="flex items-center text-display text-foreground">
-          <span className="text-muted mr-1 font-semibold" aria-hidden="true">₦</span>
-          <input
-            id="quicklog-amount"
-            type="number"
-            inputMode="decimal"
-            autoFocus
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-            className="bg-transparent border-none outline-none w-full text-center placeholder:text-hint focus:ring-0 tabular-nums"
-            placeholder="0"
-          />
-        </div>
+        <AmountField
+          id="quicklog-amount"
+          value={amount}
+          onChange={setAmount}
+          inputRef={amountRef}
+          onEnter={() => {
+            if (amount && parseFloat(amount) > 0) handleNext();
+          }}
+        />
       </div>
 
       <div className="grid grid-cols-2 gap-3">
@@ -381,7 +383,7 @@ export default function QuickLog() {
     <div className="flex flex-col h-full space-y-3">
       <Label as="p">Category</Label>
 
-      <div className="flex-1 overflow-y-auto pr-1 pb-4 space-y-4 max-h-[50vh]">
+      <div className="flex-1 overflow-y-auto pr-1 pb-4 space-y-4 max-h-[50dvh]">
         {Object.entries(groupedCategories()).map(([section, cats]) => (
           <div key={section} className="space-y-2">
             <Label as="h4" className="block text-muted-dim">{section}</Label>
@@ -397,7 +399,7 @@ export default function QuickLog() {
                       setStep(STEPS.WALLET);
                     }}
                     aria-pressed={isSelected}
-                    className={`flex items-center gap-2.5 px-2.5 min-h-12 rounded-control border text-left text-body-sm transition-colors duration-150 ${
+                    className={`press flex items-center gap-2.5 px-2.5 min-h-12 rounded-control border text-left text-body-sm ${
                       isSelected ? 'bg-surface-2 border-accent text-foreground font-semibold' : 'bg-card border-border text-foreground hover:bg-surface-2'
                     }`}
                   >
@@ -441,8 +443,8 @@ export default function QuickLog() {
                 type="button"
                 onClick={() => onSelect(w)}
                 aria-pressed={isSelected}
-                className={`w-full flex items-center justify-between gap-3 px-3 min-h-14 rounded-control border transition-colors duration-150 ${
-                  isSelected ? 'bg-surface-2 border-accent' : 'bg-card border-border hover:bg-surface-2'
+                className={`press-surface w-full flex items-center justify-between gap-3 px-3 min-h-14 rounded-control border ${
+                  isSelected ? 'bg-surface-2 border-accent' : 'bg-card border-border'
                 }`}
               >
                 <div className="flex items-center gap-3 min-w-0">
@@ -515,7 +517,7 @@ export default function QuickLog() {
                   type="button"
                   onClick={() => setWantOrNeed(wantOrNeed === tag ? '' : tag)}
                   aria-pressed={wantOrNeed === tag}
-                  className={`flex items-center justify-center gap-1.5 px-3 min-h-12 rounded-control border text-body-sm capitalize transition-colors duration-150 ${
+                  className={`press flex items-center justify-center gap-1.5 px-3 min-h-12 rounded-control border text-body-sm capitalize ${
                     wantOrNeed === tag ? 'bg-surface-2 border-accent text-foreground font-semibold' : 'bg-card border-border text-muted hover:text-foreground'
                   }`}
                 >
@@ -615,9 +617,22 @@ export default function QuickLog() {
   const steps = linkedDebt ? [1, 3, 4, 5] : [1, 2, 3, 4, 5];
 
   return (
-    <Sheet isOpen={isOpen} onClose={() => setIsOpen(false)} title={isTransfer ? 'Move money between wallets' : 'Log a transaction'}>
-      <>
-          <div className="flex items-center justify-between gap-2 px-2 h-12 border-b border-border">
+    <>
+      {/* Only while closed, so no focus ring is left on it after closing. */}
+      {!isOpen && (
+        <button
+          type="button"
+          onClick={() => open()}
+          className="press fixed bottom-[calc(var(--nav-height)+1.5rem)] right-4 lg:bottom-8 lg:right-8 z-40 bg-accent text-on-accent w-14 h-14 rounded-full flex items-center justify-center"
+          aria-label="Quick log"
+        >
+          <Icon name="plus" size={26} />
+        </button>
+      )}
+
+      {/* Always rendered: Sheet keeps itself mounted through its exit. */}
+      <Sheet isOpen={isOpen} onClose={() => setIsOpen(false)} title={isTransfer ? 'Move money between wallets' : 'Log a transaction'}>
+          <div data-sheet-drag className="flex items-center justify-between gap-2 px-2 h-12 border-b border-border">
             {step > STEPS.AMOUNT ? (
               <IconButton name="chevL" label="Go back" onClick={handleBack} />
             ) : (
@@ -634,7 +649,7 @@ export default function QuickLog() {
           <div className="p-4 flex-1 overflow-y-auto">
             {renderStep()}
           </div>
-      </>
-    </Sheet>
+      </Sheet>
+    </>
   );
 }

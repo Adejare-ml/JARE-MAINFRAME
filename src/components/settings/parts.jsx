@@ -11,10 +11,14 @@ import StatusDot from '../ui/StatusDot'
  * The top strip of a Settings sheet: the title, and a close control on the
  * right (or a back control on the left while a sheet shows a sub-view such
  * as the category picker). The Sheet itself draws no heading.
+ *
+ * The strip is a drag zone (`data-sheet-drag`): a bottom sheet can be pulled
+ * down by it, and its buttons still take their own taps. On a centred
+ * dialog the attribute does nothing.
  */
 export function SheetHeader({ title, onClose, onBack, backLabel = 'Back' }) {
   return (
-    <div className="flex items-center gap-1 min-h-12 pl-4 pr-1 border-b border-border shrink-0">
+    <div data-sheet-drag className="flex items-center gap-1 min-h-12 pl-4 pr-1 border-b border-border shrink-0">
       {onBack && <IconButton name="chevL" label={backLabel} onClick={onBack} className="-ml-3" />}
       <h2 className="flex-1 min-w-0 text-title text-foreground truncate">{title}</h2>
       {onClose && <IconButton name="close" label="Close" onClick={onClose} />}

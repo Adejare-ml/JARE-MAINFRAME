@@ -26,14 +26,16 @@ export default function ToastContainer() {
   if (toasts.length === 0) return null
 
   return (
-    // bottom-36, not bottom-20: the QuickLog floating button occupies
-    // bottom-20 right-4 (80-136px up from the bottom), and on a 390px phone the
-    // toast card spans the same rectangle. A failed action used to park its
-    // error card directly over the button needed to retry it.
+    // Above the QuickLog floating button, not level with it: the button sits
+    // 1.5rem over the bottom bar on the right and is 3.5rem tall, and on a
+    // 390px phone the toast card spans the same rectangle. A failed action
+    // used to park its error card directly over the button needed to retry
+    // it. Both offsets start from --nav-height, so they clear the bar and the
+    // safe-area inset together.
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-36 lg:bottom-8 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2 w-full max-w-sm px-4 pointer-events-none"
+      className="fixed bottom-[calc(var(--nav-height)+5.5rem)] lg:bottom-8 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2 w-full max-w-sm px-4 pointer-events-none"
     >
       {toasts.map((t) => {
         // Type is carried by a leading dot plus the words, never by the
@@ -59,7 +61,7 @@ export default function ToastContainer() {
                     t.action.onClick()
                     removeToast(t.id)
                   }}
-                  className="px-3 min-h-12 text-body-sm font-semibold text-accent"
+                  className="press px-3 min-h-12 text-body-sm font-semibold text-accent"
                 >
                   {t.action.label}
                 </button>
@@ -68,7 +70,7 @@ export default function ToastContainer() {
                 type="button"
                 onClick={() => removeToast(t.id)}
                 aria-label="Dismiss notification"
-                className="w-12 h-12 flex items-center justify-center text-muted hover:text-foreground"
+                className="press w-12 h-12 flex items-center justify-center text-muted hover:text-foreground"
               >
                 <Icon name="close" size={16} />
               </button>

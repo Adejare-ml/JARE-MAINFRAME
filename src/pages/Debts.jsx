@@ -21,7 +21,7 @@ import Label from '../components/ui/Label'
 import { Input } from '../components/ui/Field'
 import { DebtsSkeleton } from '../components/ui/PageSkeleton'
 import { openQuickLog } from '../components/ui/QuickLog'
-import { confirmBuzz } from '../lib/haptics'
+import { haptics } from '../lib/haptics'
 import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh'
 import {
   DIRECTIONS,
@@ -225,7 +225,7 @@ export default function Debts() {
         : await supabase.from('debts').insert(payload)
       if (error) throw error
 
-      confirmBuzz()
+      haptics.confirm()
       toast.success(editing ? 'Updated' : 'Added')
       fetchDebts()
 
@@ -252,7 +252,7 @@ export default function Debts() {
 
     if (error) toast.error('Failed to update: ' + error.message)
     else {
-      if (!debt.settled) confirmBuzz()
+      if (!debt.settled) haptics.confirm()
       toast.success(debt.settled ? 'Reopened' : 'Marked settled')
       fetchDebts()
     }
@@ -522,7 +522,7 @@ export default function Debts() {
         desktopCenter
       >
         <form onSubmit={handleSave} className={`p-4 space-y-4 overflow-y-auto ${shake ? 'animate-shake' : ''}`}>
-          <div className="flex items-center justify-between gap-3">
+          <div data-sheet-drag className="flex items-center justify-between gap-3">
             <h2 className="text-title text-foreground">{editing ? 'Edit debt' : 'New debt'}</h2>
             <IconButton name="close" label="Close" className="-mr-3" onClick={() => setShowModal(false)} />
           </div>

@@ -206,7 +206,7 @@ export default function GoalForm({ open, editing, wallets = [], onClose, onSave,
             Sheets open at once is the wrong shape here. */}
         {showCategoryPicker ? (
         <>
-        <div className="flex items-center justify-between gap-3">
+        <div data-sheet-drag className="flex items-center justify-between gap-3">
           <h2 className="text-title text-foreground">Measured on category</h2>
           <Button variant="ghost" size="sm" icon="chevL" onClick={() => setShowCategoryPicker(false)}>
             Back
@@ -224,7 +224,7 @@ export default function GoalForm({ open, editing, wallets = [], onClose, onSave,
         </>
         ) : (
         <>
-        <div className="flex items-center justify-between gap-3">
+        <div data-sheet-drag className="flex items-center justify-between gap-3">
           <h2 className="text-title text-foreground">{editing ? 'Edit goal' : 'New goal'}</h2>
           <IconButton name="close" label="Close" className="-mr-3" onClick={onClose} />
         </div>
