@@ -223,6 +223,7 @@ describe('videoPanel', () => {
     expect(p).toMatchObject({ source: 'search', items: [] })
     expect(p.searches).toHaveLength(2)
     expect(p.note).toMatch(/searches, not recommendations/)
+    expect(p.note).toMatch(/No YouTube or Gemini key/)
   })
   it('with enough picks: the picks and nothing else', () => {
     const items = [item, item, item, item]

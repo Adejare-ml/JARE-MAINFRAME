@@ -1,10 +1,11 @@
 /**
  * Learn: real videos from the YouTube Data API v3, chosen by rule.
  *
- * A model never supplies a video or a link. With a YOUTUBE_API_KEY the
- * learn function searches YouTube itself and keeps what passes these rules;
- * without one, the page gets plain YouTube searches (searchLinks), labelled
- * as searches.
+ * With a YOUTUBE_API_KEY the learn function searches YouTube itself and
+ * keeps what passes these rules; a model never supplies a video or a link
+ * here. Without that key but with a GEMINI_API_KEY, gemini.js asks Gemini
+ * and keeps only links YouTube confirms. With neither, the page gets plain
+ * YouTube searches (searchLinks), labelled as searches.
  *
  * The rules, from the owner: segments, not one video of 10 or 16 hours.
  *   - Playlists first, then videos that say they are part of a series
@@ -269,15 +270,16 @@ export async function findVideos({ query, apiKey, fetchJson, rules = VIDEO_RULES
 }
 
 /**
- * What the page's videos panel shows.
+ * What the page's videos panel shows on the YouTube Data API path, and
+ * with no key at all (the Gemini path is gemini.js geminiPanel).
  *
  * @param {{query: string, found: null | {ok: boolean, items?: Array, reason?: string}}} args
- *   found is null when no YouTube key is set.
+ *   found is null when neither a YouTube nor a Gemini key is set.
  */
 export function videoPanel({ query, found, rules = VIDEO_RULES }) {
   const searches = searchLinks(query)
   if (!found) {
-    return { source: 'search', items: [], searches, note: 'No YouTube key is set, so these are searches, not recommendations.' }
+    return { source: 'search', items: [], searches, note: 'No YouTube or Gemini key is set, so these are searches, not recommendations.' }
   }
   if (!found.ok) {
     return { source: 'search', items: [], searches, note: `YouTube did not answer (${found.reason}). These are searches, not recommendations.` }
