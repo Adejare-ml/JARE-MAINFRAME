@@ -1,0 +1,171 @@
+name: Migrate Database
+
+# Applies supabase/migrations to the live database with scripts/migrate.mjs,
+# so a merged migration reaches the database without anyone pasting SQL, and
+# the ledger it keeps (jare_migrations, migration 056) lets the app say
+# whether the database is up to date.
+#
+# INERT until the owner opts in. Without the DATABASE_URL secret the first
+# job prints one line and every run succeeds without touching anything. The
+# one-time steps are in the README ("Migrations and the deploy gap"): make
+# this repository private, add the secret, run this workflow once with
+# dry_run left on, then once with baseline set to all-through-055.
+#
+# DATABASE_URL is the SESSION POOLER URI from Supabase -> Connect -> Session
+# pooler (postgres://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres).
+# Not the direct db.<ref>.supabase.co host: it is IPv6-only and GitHub's
+# runners have no IPv6 route to it. Not the transaction pooler (port 6543)
+# either: a migration needs a session of its own.
+#
+# Order of a real run: the database tests pass (db-test.yml, the same job CI
+# runs), then the weekly backup's script writes a fresh copy of every table
+# to the backup repository, then migrate.mjs applies the pending files, one
+# transaction each, stopping at the first failure. A real run refuses to
+# start without a configured backup.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/migrations/**'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Print what would be applied (and backed up) without writing anything'
+        type: boolean
+        default: true
+      baseline:
+        description: 'Mark files applied WITHOUT running them first, e.g. all-through-055 (empty: none)'
+        type: string
+        default: ''
+      force:
+        description: 'Comma-separated files at or below the baseline to run anyway (rarely right; empty: none)'
+        type: string
+        default: ''
+
+# One at a time, and never cancelled halfway: a second push waits.
+concurrency:
+  group: migrate-database
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write    # so a failed run can tell someone
+
+jobs:
+  opt-in:
+    runs-on: ubuntu-latest
+    outputs:
+      configured: ${{ steps.check.outputs.configured }}
+    steps:
+      - id: check
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "DATABASE_URL is not set, so migrations are not applied automatically (README: Migrations and the deploy gap)."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  db-test:
+    needs: opt-in
+    if: needs.opt-in.outputs.configured == 'true'
+    uses: ./.github/workflows/db-test.yml
+
+  migrate:
+    needs: [opt-in, db-test]
+    if: needs.opt-in.outputs.configured == 'true'
+    runs-on: ubuntu-latest
+    env:
+      # A push has no inputs: it is a real run. A manual run is a dry run
+      # unless the box was unticked.
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: npm ci
+
+      # The same script and settings as backup.yml. backup.mjs exits cleanly
+      # when its repository is not configured, which is right for a Sunday
+      # job and wrong here, so a real run checks first.
+      - name: Backup before migrating
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          OWNER_USER_ID: ${{ secrets.OWNER_USER_ID }}
+          BACKUP_REPO: ${{ vars.BACKUP_REPO }}
+          BACKUP_REPO_TOKEN: ${{ secrets.BACKUP_REPO_TOKEN }}
+          BACKUP_DRY_RUN: ${{ env.DRY_RUN }}
+        run: |
+          if [ "$DRY_RUN" != "true" ] && { [ -z "$BACKUP_REPO" ] || [ -z "$BACKUP_REPO_TOKEN" ]; }; then
+            echo "::error::A real migration needs a backup first: set up the weekly backup (README: Backups), then run this again."
+            exit 1
+          fi
+          node scripts/backup.mjs
+
+      - name: Apply migrations
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          BASELINE: ${{ inputs.baseline }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          args=()
+          if [ -n "$BASELINE" ]; then args+=(--baseline "$BASELINE"); fi
+          args+=(--apply --status)
+          if [ -n "$FORCE" ]; then args+=(--force "$FORCE"); fi
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          node scripts/migrate.mjs "${args[@]}"
+
+      - name: Report failure
+        if: failure()
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const title = 'Database migration failed'
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`
+            const body = [
+              `A migration run failed at ${new Date().toISOString()}.`,
+              '',
+              `Run: ${runUrl}`,
+              '',
+              'The log names the file and the Postgres error. Each file runs in its own',
+              'transaction, so the failing file left nothing behind and the files before',
+              'it stay applied; the app keeps working and says "Database behind".',
+              '',
+              'Common causes, most likely first:',
+              '- The ledger is empty: run this workflow by hand with `baseline` set (README).',
+              '- A file is at or below the baseline and not in the ledger: it was held, not',
+              '  run. Check whether the database has it, then baseline it or force it.',
+              '- No backup configured: a real run refuses to start without one.',
+              '- DATABASE_URL is the direct host: use the session pooler URI.',
+            ].join('\n')
+
+            const existing = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'all',
+              labels: 'sync-failure',
+              per_page: 100,
+            })
+
+            const open = existing.data.find(i => i.title === title)
+            if (open) {
+              if (open.state === 'closed') {
+                await github.rest.issues.update({
+                  owner: context.repo.owner, repo: context.repo.repo,
+                  issue_number: open.number, state: 'open',
+                })
+              }
+              await github.rest.issues.createComment({
+                owner: context.repo.owner, repo: context.repo.repo,
+                issue_number: open.number, body,
+              })
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner, repo: context.repo.repo,
+                title, body, labels: ['sync-failure'],
+              })
+            }

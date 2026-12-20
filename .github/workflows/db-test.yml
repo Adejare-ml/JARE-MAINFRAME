@@ -1,0 +1,39 @@
+name: Database Tests
+
+# The SQL layer, executed: every migration applied to a real Postgres in
+# the README's fresh-project order, then the functions the Routine and the
+# app call exercised, then scripts/migrate.mjs's status, baseline and apply
+# paths (scripts/db-test.mjs). The runner image ships with PostgreSQL
+# installed and stopped; pg_cron is stubbed (tests/sql). Called by ci.yml on
+# every push and pull request, and by migrate.yml before it touches the live
+# database, so both gate on the same test. Never given a secret: it only
+# ever talks to the runner's own Postgres.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  db-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Start PostgreSQL with the pg_cron stub
+        run: |
+          sudo cp tests/sql/pg_cron-stub/pg_cron.control tests/sql/pg_cron-stub/pg_cron--1.6.sql "$(pg_config --sharedir)/extension/"
+          sudo systemctl start postgresql
+          sudo -u postgres psql -c "alter user postgres password 'postgres';"
+          pg_isready -h localhost
+      - name: Apply every migration and exercise the functions
+        run: npm run test:db
+        env:
+          PGHOST: localhost
+          PGPORT: '5432'
+          PGUSER: postgres
+          PGPASSWORD: postgres
