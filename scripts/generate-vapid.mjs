@@ -16,7 +16,7 @@
  * web-push's own generator, since the package is here for sending anyway.
  */
 
-import webpush from 'web-push'
+import * as webpush from 'web-push'
 
 const { publicKey, privateKey } = webpush.generateVAPIDKeys()
 
