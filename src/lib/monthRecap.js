@@ -35,6 +35,7 @@ export const MAX_NAMED = 3
  * @param {Record<string, number>} [input.budgetByCategory] - category -> monthly target
  * @param {number} [input.refundsNetted] - money that came back and was left out of both sides
  * @param {string} [input.label] - "September 2026", for the first sentence
+ * @param {object} [input.summaryOptions] - summarizeMonth's shared reading (Budget passes it)
  * @returns {Array<{key: string, text: string}>}
  */
 export function buildMonthRecap({
@@ -44,9 +45,10 @@ export function buildMonthRecap({
   budgetByCategory = {},
   refundsNetted = 0,
   label = 'This month',
+  summaryOptions = {},
 } = {}) {
-  const now = summarizeMonth(thisMonth, liquidWalletIds)
-  const before = summarizeMonth(lastMonth, liquidWalletIds)
+  const now = summarizeMonth(thisMonth, liquidWalletIds, summaryOptions)
+  const before = summarizeMonth(lastMonth, liquidWalletIds, summaryOptions)
   if (now.spent <= 0 && now.income <= 0 && now.movedAside <= 0) return []
 
   const out = []

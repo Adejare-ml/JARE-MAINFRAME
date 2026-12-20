@@ -220,6 +220,29 @@ export function excludeDrafts(query) {
 }
 
 /**
+ * The savings goals the money figures subtract: save_at_least goals of any
+ * cadence whose period can include `today`. Shared by Daily HQ, Budget and
+ * the forecast (forecastData.js), so all three subtract the same goals.
+ * Before 009 there is no metric column: the caller skips the read.
+ *
+ * @param {object} client - a Supabase client
+ * @param {string} today - local YYYY-MM-DD
+ */
+export function savingGoalsQuery(client, today) {
+  const noon = new Date(`${today}T12:00:00`)
+  const month = startOfMonth(noon)
+  const week = startOfWeek(noon)
+  return excludeDrafts(
+    client
+      .from('goals')
+      .select('*')
+      .eq('metric', 'save_at_least')
+      .in('period', ['daily', 'weekly', 'monthly'])
+      .gte('target_date', week < month ? week : month),
+  )
+}
+
+/**
  * Format a Date as the YYYY-MM-DD that `transaction_date` stores.
  * Uses local time: "this month" should mean the user's month, not UTC's.
  *
