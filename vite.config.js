@@ -5,6 +5,9 @@ import tailwindcss from '@tailwindcss/vite'
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   base: '/',
+  test: {
+    exclude: ['**/node_modules/**', '**/dist/**', 'mobile/**', 'workers/**'],
+  },
   build: {
     rollupOptions: {
       output: {

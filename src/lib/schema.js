@@ -198,6 +198,10 @@ export const GATED_COLUMNS = {
   // behind it costs the recent list only: the learn function still answers,
   // it just cannot remember. Read by src/pages/Learn.jsx.
   'learning_topics.topic_key': '059_learning.sql',
+  // Mobile client operational telemetry events (061) and unified FCM/APNs
+  // push tokens on push_subscriptions (062).
+  'mobile_telemetry_events.client_event_id': '061_mobile_telemetry.sql',
+  'push_subscriptions.channel': '062_unified_push.sql',
 }
 
 /**

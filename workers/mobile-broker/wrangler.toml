@@ -1,0 +1,7 @@
+name = "jare-mainframe-mobile-broker"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+ALLOWED_ORIGIN = "https://jare-mainframe.pages.dev"
+GITHUB_REPO = "Adejare-ml/JARE-MAINFRAME"

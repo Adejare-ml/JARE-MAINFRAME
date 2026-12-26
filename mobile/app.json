@@ -1,0 +1,62 @@
+{
+  "expo": {
+    "name": "Jare Mainframe",
+    "slug": "jare-mainframe",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "jare",
+    "userInterfaceStyle": "automatic",
+    "platforms": ["ios", "android"],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.adejare.jaremainframe",
+      "infoPlist": {
+        "NSFaceIDUsageDescription": "Unlock Jare Mainframe and protect your financial ledger and wallet balances.",
+        "NSCameraUsageDescription": "Photograph meals for AI nutrition analysis and calorie tracking.",
+        "NSMicrophoneUsageDescription": "Dictate daily tasks and describe meals hands-free.",
+        "NSSpeechRecognitionUsageDescription": "Convert voice notes into tasks and meal logs.",
+        "NSHealthShareUsageDescription": "Sync daily body weight logs from Apple Health into Diet tracking.",
+        "NSHealthUpdateUsageDescription": "Save logged weights back to Apple Health."
+      }
+    },
+    "android": {
+      "package": "com.adejare.jaremainframe",
+      "permissions": [
+        "USE_BIOMETRIC",
+        "USE_FINGERPRINT",
+        "CAMERA",
+        "RECORD_AUDIO",
+        "POST_NOTIFICATIONS",
+        "health.READ_WEIGHT",
+        "health.WRITE_WEIGHT"
+      ]
+    },
+    "plugins": [
+      "expo-secure-store",
+      "expo-sqlite",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Allow Jare Mainframe to unlock with Face ID."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow Jare Mainframe to photograph meals for diet tracking."
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#22c55e"
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "00000000-0000-0000-0000-000000000000"
+      }
+    }
+  }
+}
