@@ -17,6 +17,7 @@ export function SettingsScreen() {
   const { palette, mode, setMode, zenMode, toggleZenMode } = useTheme()
   const {
     session,
+    previewMode,
     biometricEnabled,
     setBiometricEnabled,
     outboxRows,
@@ -26,7 +27,9 @@ export function SettingsScreen() {
     signOut,
   } = useApp()
 
+  const [showAdvanced, setShowAdvanced] = useState(false)
   const [smsSample, setSmsSample] = useState('')
+  const [smsStatus, setSmsStatus] = useState<string | null>(null)
   const [pushStatus, setPushStatus] = useState<string | null>(null)
   const [ghStatus, setGhStatus] = useState<string | null>(null)
   const [ghRuns, setGhRuns] = useState<any[]>([])
@@ -62,7 +65,7 @@ export function SettingsScreen() {
       )
       setPushStatus(error ? error.message : `Registered ${channel.toUpperCase()} device token.`)
     } catch (err) {
-      setPushStatus((err as Error)?.message || 'Push registration failed on simulator.')
+      setPushStatus((err as Error)?.message || 'Push registration failed on emulator/device.')
     }
   }
 
@@ -100,7 +103,7 @@ export function SettingsScreen() {
           />
           <View style={styles.btnRow}>
             <Button
-              title={zenMode ? 'Zen Mode: On' : 'Zen Mode: Off'}
+              title={zenMode ? 'Privacy Mask: On' : 'Privacy Mask: Off'}
               variant="secondary"
               onPress={toggleZenMode}
               style={{ flex: 1 }}
@@ -115,88 +118,111 @@ export function SettingsScreen() {
         </View>
       </Panel>
 
-      <Panel label="Unified Push Notifications">
-        <View style={styles.stack}>
-          <Button title="Register Device (FCM / APNs)" variant="secondary" onPress={registerMobilePush} />
-          {pushStatus ? <Text style={[styles.note, { color: palette.muted }]}>{pushStatus}</Text> : null}
-        </View>
-      </Panel>
-
-      <Panel label="Bank SMS / Alert Ingest">
+      <Panel label="Bank Alert Parser">
         <View style={styles.stack}>
           <TextInput
             value={smsSample}
             onChangeText={setSmsSample}
-            placeholder="Paste bank SMS or notification alert text..."
+            placeholder="Paste bank SMS or transfer alert to log..."
             placeholderTextColor={palette.hint}
             multiline
             style={[styles.input, { color: palette.foreground, backgroundColor: palette.surface2, borderColor: palette.border }]}
           />
           <Button
-            title="Send to ingest-mobile-alert"
+            title="Parse & Log Bank Alert"
             variant="secondary"
             onPress={async () => {
               if (!smsSample.trim()) return
               await queueSmsAlert(smsSample.trim(), 'mobile_manual')
               setSmsSample('')
+              setSmsStatus(previewMode ? 'Demo mode: sign in to sync alerts.' : 'Queued alert for ingestion.')
             }}
           />
-        </View>
-      </Panel>
-
-      <Panel
-        label="Offline Sync Outbox"
-        meta={`${outboxRows.length} item(s)`}
-        action={<Button title="Flush" variant="secondary" size="sm" onPress={flushOutbox} />}
-        flush
-      >
-        {outboxRows.slice(0, 10).map((row, idx) => (
-          <ListRow
-            key={row.id}
-            title={row.op_type}
-            subtitle={row.last_error || `Retries: ${row.retry_count}`}
-            trailing={
-              <StatusDot
-                status={row.status === 'synced' ? 'ok' : row.status === 'failed_perm' ? 'danger' : 'warn'}
-                label={row.status}
-              />
-            }
-            last={idx === Math.min(outboxRows.length, 10) - 1}
-          />
-        ))}
-        {outboxRows.length === 0 ? (
-          <Text style={[styles.empty, { color: palette.muted }]}>Outbox queue is empty.</Text>
-        ) : null}
-      </Panel>
-
-      <Panel label="System Health & GitHub Control Plane">
-        <View style={styles.stack}>
-          {schemaBanner ? <Text style={[styles.note, { color: palette.warn }]}>{schemaBanner}</Text> : null}
-          <View style={styles.btnRow}>
-            <Button title="Fetch CI Status" variant="secondary" onPress={checkGitHub} loading={busy} style={{ flex: 1 }} />
-            <Button title="Test Remind" variant="secondary" onPress={runDryReminder} style={{ flex: 1 }} />
-          </View>
-          {ghStatus ? <Text style={[styles.note, { color: palette.muted }]}>{ghStatus}</Text> : null}
-          {ghRuns.slice(0, 5).map((r, idx) => (
-            <ListRow
-              key={r.id}
-              title={r.name}
-              subtitle={r.updated_at}
-              trailing={<StatusDot status={r.conclusion === 'success' ? 'ok' : 'warn'} label={r.conclusion || r.status} />}
-              last={idx === Math.min(ghRuns.length, 5) - 1}
-            />
-          ))}
+          {smsStatus ? <Text style={[styles.note, { color: palette.muted }]}>{smsStatus}</Text> : null}
         </View>
       </Panel>
 
       <Panel label="Account">
         <View style={styles.stack}>
           <Text style={[styles.note, { color: palette.muted }]}>
-            {session?.user?.email || 'Not signed in'}
+            {session?.user?.email || (previewMode ? 'Demo Mode (offline sample data)' : 'Not signed in')}
           </Text>
-          <Button title="Sign Out" variant="danger" onPress={signOut} />
+          <Button title={previewMode ? 'Exit Demo Mode' : 'Sign Out'} variant="danger" onPress={signOut} />
         </View>
       </Panel>
+
+      <Panel
+        label="Developer & Sync Tools"
+        meta={`${outboxRows.length} queued`}
+        action={
+          <Button
+            title={showAdvanced ? 'Hide' : 'Show'}
+            variant="secondary"
+            size="sm"
+            onPress={() => setShowAdvanced((s) => !s)}
+          />
+        }
+      >
+        <Text style={[styles.note, { color: palette.muted }]}>
+          Push tokens, offline sync queue inspection, and GitHub workflow controls.
+        </Text>
+      </Panel>
+
+      {showAdvanced ? (
+        <>
+          <Panel label="Push Notifications">
+            <View style={styles.stack}>
+              <Button title="Register Device (FCM)" variant="secondary" onPress={registerMobilePush} />
+              {pushStatus ? <Text style={[styles.note, { color: palette.muted }]}>{pushStatus}</Text> : null}
+            </View>
+          </Panel>
+
+          <Panel
+            label="Offline Sync Outbox"
+            meta={`${outboxRows.length} item(s)`}
+            action={<Button title="Flush" variant="secondary" size="sm" onPress={flushOutbox} />}
+            flush
+          >
+            {outboxRows.slice(0, 10).map((row, idx) => (
+              <ListRow
+                key={row.id}
+                title={row.op_type}
+                subtitle={row.last_error || `Retries: ${row.retry_count}`}
+                trailing={
+                  <StatusDot
+                    status={row.status === 'synced' ? 'ok' : row.status === 'failed_perm' ? 'danger' : 'warn'}
+                    label={row.status}
+                  />
+                }
+                last={idx === Math.min(outboxRows.length, 10) - 1}
+              />
+            ))}
+            {outboxRows.length === 0 ? (
+              <Text style={[styles.empty, { color: palette.muted }]}>Outbox queue is empty.</Text>
+            ) : null}
+          </Panel>
+
+          <Panel label="System Health & GitHub Actions">
+            <View style={styles.stack}>
+              {schemaBanner ? <Text style={[styles.note, { color: palette.warn }]}>{schemaBanner}</Text> : null}
+              <View style={styles.btnRow}>
+                <Button title="Fetch CI Status" variant="secondary" onPress={checkGitHub} loading={busy} style={{ flex: 1 }} />
+                <Button title="Test Remind" variant="secondary" onPress={runDryReminder} style={{ flex: 1 }} />
+              </View>
+              {ghStatus ? <Text style={[styles.note, { color: palette.muted }]}>{ghStatus}</Text> : null}
+              {ghRuns.slice(0, 5).map((r, idx) => (
+                <ListRow
+                  key={r.id}
+                  title={r.name}
+                  subtitle={r.updated_at}
+                  trailing={<StatusDot status={r.conclusion === 'success' ? 'ok' : 'warn'} label={r.conclusion || r.status} />}
+                  last={idx === Math.min(ghRuns.length, 5) - 1}
+                />
+              ))}
+            </View>
+          </Panel>
+        </>
+      ) : null}
     </ScrollView>
   )
 }

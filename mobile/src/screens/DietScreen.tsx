@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
-import { CameraView, useCameraPermissions } from 'expo-camera'
+import { useNavigation } from '@react-navigation/native'
 import { dayTotals, remaining, slotForHour, localHour, SLOT_LABELS } from '@jare/core/diet/totals.js'
 import { mealVerdict } from '@jare/core/diet/verdict.js'
 import { useApp } from '../context/AppContext'
@@ -17,14 +17,13 @@ import { callDietCoach, callDietParse } from '../lib/broker'
 type DietTab = 'today' | 'sheet' | 'weight' | 'library' | 'settings'
 
 export function DietScreen() {
+  const navigation = useNavigation<any>()
   const { palette } = useTheme()
   const { data, today, queueSavedMealLog, queueWeightLog } = useApp()
   const [tab, setTab] = useState<DietTab>('today')
   const [describeText, setDescribeText] = useState('')
   const [coachReply, setCoachReply] = useState<string | null>(null)
   const [weightInput, setWeightInput] = useState('')
-  const [cameraOpen, setCameraOpen] = useState(false)
-  const [permission, requestPermission] = useCameraPermissions()
   const [busy, setBusy] = useState(false)
 
   const todayLogs = data.mealLogs.filter((m) => m.eaten_on === today)
@@ -57,14 +56,6 @@ export function DietScreen() {
     }
   }
 
-  const handleOpenCamera = async () => {
-    if (!permission?.granted) {
-      const granted = await requestPermission()
-      if (!granted.granted) return
-    }
-    setCameraOpen((c) => !c)
-  }
-
   return (
     <ScrollView style={[styles.root, { backgroundColor: palette.background }]} contentContainerStyle={styles.content}>
       <Segmented
@@ -84,7 +75,7 @@ export function DietScreen() {
           <Panel
             label="Daily Intake"
             meta={SLOT_LABELS[currentSlot]}
-            action={<Button title={cameraOpen ? 'Close Cam' : 'Photo'} variant="secondary" size="sm" onPress={handleOpenCamera} />}
+            action={<Button title="Photo & Ask" variant="secondary" size="sm" onPress={() => navigation.navigate('Ask')} />}
           >
             <Readout
               value={Math.round(totals.kcal)}
@@ -98,14 +89,6 @@ export function DietScreen() {
               }
             />
           </Panel>
-
-          {cameraOpen ? (
-            <Panel label="Meal Camera">
-              <View style={styles.camBox}>
-                <CameraView style={styles.cam} facing="back" />
-              </View>
-            </Panel>
-          ) : null}
 
           <Panel label="Log by Voice or Text">
             <View style={styles.stack}>
@@ -223,13 +206,12 @@ const styles = StyleSheet.create({
   btnRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   input: {
     ...TYPE_SCALE.body,
+    fontVariant: ['tabular-nums'],
     borderWidth: 1,
     borderRadius: RADIUS.control,
     paddingHorizontal: 12,
     paddingVertical: 10,
   },
-  camBox: { height: 220, borderRadius: RADIUS.control, overflow: 'hidden' },
-  cam: { flex: 1 },
-  note: { ...TYPE_SCALE.bodySm },
+  note: { ...TYPE_SCALE.bodySm, fontVariant: ['tabular-nums'] },
   empty: { ...TYPE_SCALE.bodySm, padding: SPACING.panelPad },
 })

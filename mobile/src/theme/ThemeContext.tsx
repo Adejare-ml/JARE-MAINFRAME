@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState } from 'react'
+import { useColorScheme } from 'react-native'
 import { getPalette, type PaletteTokens, type ThemeMode } from './tokens'
 
 interface ThemeContextValue {
@@ -18,7 +19,8 @@ const ThemeContext = createContext<ThemeContextValue>({
 })
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [mode, setMode] = useState<ThemeMode>('dark')
+  const systemScheme = useColorScheme()
+  const [mode, setMode] = useState<ThemeMode>(systemScheme === 'light' ? 'light' : 'dark')
   const [zenMode, setZenMode] = useState(false)
 
   const palette = getPalette(mode)

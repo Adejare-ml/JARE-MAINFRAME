@@ -10,7 +10,6 @@
     "android": {
       "package": "com.adejare.jaremainframe",
       "versionCode": 1,
-      "edgeToEdgeEnabled": true,
       "permissions": [
         "USE_BIOMETRIC",
         "USE_FINGERPRINT",

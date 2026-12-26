@@ -86,6 +86,11 @@ export function DailyHQScreen({ onNavigateMore }: { onNavigateMore: (route: stri
             <Money amount={position.income ?? 0} kobo={false} tone="accent" sign />
           </View>
         </View>
+        <View style={styles.actionBar}>
+          <Button title="Ask by Voice" variant="secondary" size="sm" onPress={() => onNavigateMore('Ask')} style={{ flex: 1 }} />
+          <Button title="Snap Meal" variant="secondary" size="sm" onPress={() => onNavigateMore('Ask')} style={{ flex: 1 }} />
+          <Button title="Diet Log" variant="secondary" size="sm" onPress={() => onNavigateMore('Diet')} style={{ flex: 1 }} />
+        </View>
       </Panel>
 
       {(reviewCount > 0 || upcoming.length > 0 || newAccounts.length > 0) ? (
@@ -93,8 +98,9 @@ export function DailyHQScreen({ onNavigateMore }: { onNavigateMore: (route: stri
           {reviewCount > 0 ? (
             <ListRow
               title={`${reviewCount} transaction(s) awaiting review`}
-              subtitle="Check direction and category in Ledger"
+              subtitle="Tap to review direction and category in Ledger"
               trailing={<StatusDot status="attention" label="Review" />}
+              onPress={() => onNavigateMore('Ledger')}
             />
           ) : null}
           {upcoming.length > 0 ? (
@@ -189,6 +195,7 @@ const styles = StyleSheet.create({
   content: { padding: SPACING.gutter, gap: SPACING.gap, paddingBottom: 110 },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
   splitRow: { flexDirection: 'row', gap: 12, marginTop: 14 },
+  actionBar: { flexDirection: 'row', gap: 8, marginTop: 14 },
   statCell: { flex: 1 },
   statLabel: { ...TYPE_SCALE.label, marginBottom: 4 },
   figureSm: { ...TYPE_SCALE.figure, fontVariant: ['tabular-nums'] },

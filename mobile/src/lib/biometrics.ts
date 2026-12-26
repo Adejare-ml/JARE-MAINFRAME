@@ -13,7 +13,7 @@ export async function isBiometricAvailable(): Promise<boolean> {
 export async function promptBiometricUnlock(reason = 'Unlock Jare Mainframe'): Promise<boolean> {
   try {
     const available = await isBiometricAvailable()
-    if (!available) return true
+    if (!available) return false
     const result = await LocalAuthentication.authenticateAsync({
       promptMessage: reason,
       fallbackLabel: 'Use Passcode',

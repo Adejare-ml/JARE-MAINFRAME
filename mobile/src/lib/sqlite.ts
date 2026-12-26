@@ -64,6 +64,15 @@ export async function cacheSet(key: string, data: unknown): Promise<void> {
   }
 }
 
+export async function cacheRemove(key: string): Promise<void> {
+  try {
+    const db = await getDb()
+    await db.runAsync('DELETE FROM local_cache WHERE cache_key = ?', [key])
+  } catch {
+    // Non-fatal in preview/non-native environments
+  }
+}
+
 export async function prefGet(key: string): Promise<string | null> {
   try {
     const db = await getDb()
@@ -171,6 +180,15 @@ export function createSqliteOutboxStore(): OutboxStore {
         return res.changes ?? 0
       } catch {
         return memoryFallback.pruneSynced(olderThanMs)
+      }
+    },
+    async resetStaleInflight() {
+      try {
+        const db = await getDb()
+        const res = await db.runAsync(`UPDATE sync_outbox SET status = 'pending' WHERE status = 'inflight'`)
+        return res.changes ?? 0
+      } catch {
+        return memoryFallback.resetStaleInflight ? memoryFallback.resetStaleInflight() : 0
       }
     },
   }

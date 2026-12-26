@@ -76,6 +76,23 @@ describe('OutboxManager offline queue & conflict-safe retries', () => {
     const all = await outbox.listAll()
     const failed = all.find((r) => r.id === 'R-1')
     assert.equal(failed.status, 'failed_perm')
+
+    // Single-flight flush mutex prevents concurrent duplicate execution
+    let calls = 0
+    await outbox.enqueue('table:goals_toggle', { completed: true }, { id: 'G-1' })
+    const gate = async () => {
+      calls += 1
+      await new Promise((r) => setTimeout(r, 10))
+      return { ok: true }
+    }
+    await Promise.all([outbox.flush(gate), outbox.flush(gate)])
+    assert.equal(calls, 1)
+
+    // recoverInflight resets stuck inflight rows back to pending
+    await outbox.enqueue('table:projects_toggle', { completed: true }, { id: 'P-1' })
+    await mem.markInflight('P-1')
+    const reset = await outbox.recoverInflight()
+    assert.equal(reset, 1)
   })
 })
 
@@ -93,6 +110,9 @@ describe('@jare/core pure ESM modules work identically in Node/RN context', () =
     assert.equal(pos.income, 50000)
     assert.equal(pos.spent, 15000)
     assert.equal(pos.netWorth, 200000)
+
+    const prevPos = monthPosition({ wallets, rows: tx, goals: [], budgetTarget: 85000, today: '2026-12-26', month: '2026-11-01' })
+    assert.equal(prevPos.spent, 0)
 
     const np = netPosition({ netWorth: pos.netWorth, debts: [{ id: 'd1', direction: 'i_owe', principal: 40000, amount_paid: 10000 }] })
     assert.equal(np.netPosition, 170000)

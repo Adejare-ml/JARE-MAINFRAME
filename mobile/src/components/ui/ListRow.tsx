@@ -34,7 +34,7 @@ export function ListRow({
     >
       {leading ? <View style={styles.leading}>{leading}</View> : null}
       <View style={styles.center}>
-        <Text numberOfLines={1} style={[styles.title, { color: palette.foreground }]}>
+        <Text numberOfLines={2} style={[styles.title, { color: palette.foreground }]}>
           {title}
         </Text>
         {subtitle ? (
@@ -57,7 +57,9 @@ export function ListRow({
   return (
     <Pressable
       onPress={onPress}
-      style={({ pressed }) => [pressed && { backgroundColor: palette.surface2 }]}
+      style={({ pressed }) => [
+        pressed && { backgroundColor: palette.surface2, transform: [{ scale: 0.99 }] },
+      ]}
       accessibilityRole="button"
       accessibilityLabel={title}
     >

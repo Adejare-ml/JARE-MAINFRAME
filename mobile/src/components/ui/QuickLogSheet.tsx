@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
-import { Modal, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { AccessibilityInfo, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { allCategories } from '@jare/core/categories.js'
 import { validateTransfer } from '@jare/core/transfers.js'
 import { useApp } from '../../context/AppContext'
@@ -12,7 +13,13 @@ import { Money } from './Money'
 
 export function QuickLogSheet() {
   const { palette } = useTheme()
+  const insets = useSafeAreaInsets()
   const { data, quickLogOpen, quickLogPreset, closeQuickLog, queueManualTransaction, queueWalletTransfer } = useApp()
+  const [reduceMotion, setReduceMotion] = useState(false)
+
+  useEffect(() => {
+    AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion).catch(() => {})
+  }, [])
 
   const [mode, setMode] = useState<'debit' | 'credit' | 'transfer'>('debit')
   const [amount, setAmount] = useState('')
@@ -86,8 +93,9 @@ export function QuickLogSheet() {
   }
 
   return (
-    <Modal visible={quickLogOpen} animationType="slide" transparent onRequestClose={closeQuickLog}>
-      <View style={styles.backdrop}>
+    <Modal visible={quickLogOpen} animationType={reduceMotion ? 'fade' : 'slide'} transparent onRequestClose={closeQuickLog}>
+      <KeyboardAvoidingView style={styles.backdrop} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={closeQuickLog} accessibilityLabel="Dismiss Quick Log" />
         <View style={[styles.sheet, { backgroundColor: palette.card, borderColor: palette.border }]}>
           <View style={styles.handle} />
           <View style={[styles.head, { borderBottomColor: palette.border }]}>
@@ -95,7 +103,7 @@ export function QuickLogSheet() {
             <Button title="Close" variant="ghost" size="sm" onPress={closeQuickLog} />
           </View>
 
-          <ScrollView contentContainerStyle={styles.body}>
+          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.body, { paddingBottom: Math.max(28, insets.bottom + 16) }]}>
             <Segmented
               value={mode}
               onChange={setMode}
@@ -203,13 +211,13 @@ export function QuickLogSheet() {
             {error ? <Text style={[styles.error, { color: palette.danger }]}>{error}</Text> : null}
 
             <Button
-              title={mode === 'transfer' ? 'Save Transfer Offline' : 'Save Entry Offline'}
+              title={mode === 'transfer' ? 'Save Transfer' : 'Save Entry'}
               onPress={submit}
               loading={saving}
             />
           </ScrollView>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   )
 }

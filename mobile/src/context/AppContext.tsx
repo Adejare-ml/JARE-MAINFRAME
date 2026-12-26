@@ -1,11 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { AppState, type AppStateStatus } from 'react-native'
 import { localDay } from '@jare/core/diet/totals.js'
-import { monthPosition, netPosition, DEFAULT_BUDGET_TARGET } from '@jare/core/position.js'
+import { monthPosition, netPosition, positionFrom, DEFAULT_BUDGET_TARGET } from '@jare/core/position.js'
 import { transactionListColumns, excludeVoided, excludeDrafts } from '@jare/core/queries.js'
 import { hasColumn } from '@jare/core/schema.js'
 import { getSupabase, isSupabaseConfigured, runStartupSchemaProbe } from '../lib/supabase'
-import { cacheGet, cacheSet, createSqliteOutboxStore, prefGet, prefSet } from '../lib/sqlite'
+import { cacheGet, cacheRemove, cacheSet, createSqliteOutboxStore, prefGet, prefSet } from '../lib/sqlite'
 import { OutboxManager, createUuid, type OutboxRow } from '../lib/outbox'
 import { executeOutboxRow, recordTelemetryEvent } from '../lib/broker'
 import { haptics } from '../lib/haptics'
@@ -173,6 +173,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [quickLogOpen, setQuickLogOpen] = useState(false)
   const [quickLogPreset, setQuickLogPreset] = useState<{ debt?: Debt | null } | null>(null)
   const [cashReconciledToday, setCashReconciledToday] = useState(false)
+  const sessionRef = useRef<any | null>(null)
+  const biometricEnabledRef = useRef(false)
+  sessionRef.current = session
+  biometricEnabledRef.current = biometricEnabled
 
   const today = useMemo(() => localDay() || new Date().toISOString().slice(0, 10), [])
 
@@ -201,12 +205,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setSchemaBanner(probe.banner)
 
       const txCols = transactionListColumns()
+      const since = positionFrom(today)
       let txQuery: any = supabase
         .from('transactions')
         .select(txCols)
         .order('transaction_date', { ascending: false })
         .order('created_at', { ascending: false })
-        .limit(200)
+        .limit(500)
+      if (since) txQuery = txQuery.gte('transaction_date', since)
       txQuery = excludeVoided(txQuery)
 
       let goalsQuery: any = supabase.from('goals').select('*').order('created_at', { ascending: true })
@@ -228,6 +234,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         learnRes,
         discRes,
         syncRunsRes,
+        settingsRes,
       ] = await Promise.all([
         supabase.from('wallets').select('*').order('created_at', { ascending: true }),
         txQuery,
@@ -244,13 +251,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         hasColumn('learning_topics.topic_key') ? supabase.from('learning_topics').select('*').order('created_at', { ascending: false }).limit(25) : Promise.resolve({ data: [] }),
         hasColumn('discovered_accounts.status') ? supabase.from('discovered_accounts').select('*').order('first_seen_at', { ascending: false }) : Promise.resolve({ data: [] }),
         hasColumn('sync_runs.job') ? supabase.from('sync_runs').select('*').order('finished_at', { ascending: false }).limit(20) : Promise.resolve({ data: [] }),
+        Promise.resolve(supabase.from('user_settings').select('budget_target').limit(1).maybeSingle()).catch(() => ({ data: null })),
       ])
 
+      const fetchedBudget = Number((settingsRes as any)?.data?.budget_target)
       const nextSnapshot: AppDataSnapshot = {
         wallets: (walletsRes.data as unknown as Wallet[]) || [],
         transactions: (txRes.data as unknown as Transaction[]) || [],
         goals: (goalsRes.data as unknown as Goal[]) || [],
-        debts: (debtsRes.data as unknown as Debt[]) || [],
+        debts: ((debtsRes.data as unknown as Array<Debt & { settled?: boolean }>) || []).filter((d) => !d?.settled),
         projects: (projectsRes.data as any[]) || [],
         milestones: (milestonesRes.data as any[]) || [],
         repairs: (repairsRes.data as any[]) || [],
@@ -262,7 +271,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         learningTopics: (learnRes.data as any[]) || [],
         discoveredAccounts: (discRes.data as any[]) || [],
         syncRuns: (syncRunsRes.data as any[]) || [],
-        budgetTarget: DEFAULT_BUDGET_TARGET,
+        budgetTarget: Number.isFinite(fetchedBudget) && fetchedBudget > 0 ? fetchedBudget : DEFAULT_BUDGET_TARGET,
       }
 
       setData(nextSnapshot)
@@ -296,6 +305,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setMode(themePref)
       }
       if (cashPref === 'true') setCashReconciledToday(true)
+      await outboxRef.current.recoverInflight()
       await reloadOutbox()
 
       if (isSupabaseConfigured) {
@@ -318,6 +328,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const appStateSub = AppState.addEventListener('change', (state: AppStateStatus) => {
       if (state === 'active') {
         flushOutbox().catch(() => {})
+      } else if (state === 'background' && biometricEnabledRef.current && sessionRef.current) {
+        setBiometricLocked(true)
       }
     })
 
@@ -358,6 +370,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setSession(null)
     setPreviewMode(false)
     setBiometricLocked(false)
+    setData(EMPTY_SNAPSHOT)
+    setSchemaBanner(null)
+    await cacheRemove('snapshot_v1')
   }, [session])
 
   const enterPreviewMode = useCallback(() => {
@@ -536,7 +551,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       else haptics.confirm()
       flushOutbox().catch(() => {})
     },
-    [reloadOutbox, flushOutbox],
+    [previewMode, reloadOutbox, flushOutbox],
   )
 
   const queueGoalToggle = useCallback(
@@ -609,6 +624,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         id: clientId,
         eaten_on: today,
         slot,
+        meal_slot: slot,
         label: savedMeal.name || 'Logged Meal',
         kcal,
         protein_g,
@@ -666,12 +682,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const queueSmsAlert = useCallback(
     async (text: string, sender = 'mobile') => {
+      if (previewMode) {
+        haptics.tick()
+        return
+      }
       await outboxRef.current.enqueue('edge:ingest-mobile-alert', { text, sender })
       await reloadOutbox()
       haptics.confirm()
       flushOutbox().catch(() => {})
     },
-    [reloadOutbox, flushOutbox],
+    [previewMode, reloadOutbox, flushOutbox],
   )
 
   const markCashReconciled = useCallback(async () => {

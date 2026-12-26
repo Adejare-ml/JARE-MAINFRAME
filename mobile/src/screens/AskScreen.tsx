@@ -15,6 +15,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { Ionicons } from '@expo/vector-icons'
 import * as ImagePicker from 'expo-image-picker'
+import { manipulateAsync, SaveFormat } from 'expo-image-manipulator'
 import * as Speech from 'expo-speech'
 import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from 'expo-speech-recognition'
 import { askContext } from '@jare/core/nlQuery.js'
@@ -68,6 +69,8 @@ export function AskScreen() {
   const listRef = useRef<FlatList<ChatMessage>>(null)
 
   const [input, setInput] = useState('')
+  const inputRef = useRef('')
+  inputRef.current = input
   const [busy, setBusy] = useState(false)
   const [listening, setListening] = useState(false)
   const [narrationOn, setNarrationOn] = useState(true)
@@ -137,7 +140,6 @@ export function AskScreen() {
 
   const appendMessage = useCallback((msg: ChatMessage) => {
     setMessages((prev) => [...prev, msg])
-    setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80)
   }, [])
 
   const runCalorieEstimateFromText = useCallback(
@@ -164,6 +166,7 @@ export function AskScreen() {
           },
         }
         appendMessage(reply)
+        haptics.confirm()
         speakOut(est.spokenText)
         return
       }
@@ -217,7 +220,7 @@ export function AskScreen() {
           figures: local.figures,
         }
         appendMessage(reply)
-        haptics.tick()
+        haptics.confirm()
         speakOut(local.spokenText)
         return
       }
@@ -273,13 +276,21 @@ export function AskScreen() {
   })
   useSpeechRecognitionEvent('error', (event) => {
     setListening(false)
-    if (event.error !== 'aborted' && event.error !== 'no-speech') {
-      const msg =
-        event.error === 'service-not-allowed'
-          ? 'Speech recognition service is not available on this Android device or emulator. Type your question below instead.'
-          : `Voice input stopped: ${event.message || event.error}`
-      appendMessage({ id: `a-${Date.now()}`, role: 'assistant', title: 'Voice Input', text: msg, spokenText: msg })
+    if (event.error === 'aborted') return
+    if (event.error === 'no-speech') {
+      appendMessage({
+        id: `a-${Date.now()}`,
+        role: 'assistant',
+        title: 'No Speech Heard',
+        text: 'Nothing came through the microphone. Tap Mic again when ready, or type below.',
+      })
+      return
     }
+    const msg =
+      event.error === 'service-not-allowed'
+        ? 'Speech recognition service is not available on this Android device or emulator. Type your question below instead.'
+        : `Voice input stopped: ${event.message || event.error}`
+    appendMessage({ id: `a-${Date.now()}`, role: 'assistant', title: 'Voice Input', text: msg, spokenText: msg })
   })
 
   const toggleVoiceInput = async () => {
@@ -326,7 +337,7 @@ export function AskScreen() {
 
   const analyzeMealAsset = useCallback(
     async (asset: ImagePicker.ImagePickerAsset) => {
-      const note = input.trim()
+      const note = inputRef.current.trim()
       if (note) setInput('')
 
       appendMessage({
@@ -336,12 +347,35 @@ export function AskScreen() {
         imageUri: asset.uri,
       })
 
-      if (session && !previewMode && asset.base64) {
+      if (session && !previewMode && (asset.uri || asset.base64)) {
         setBusy(true)
         const now = new Date()
         const localTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
+        let imageMain = asset.base64 || ''
+        let imageSmall: string | undefined
+        if (asset.uri) {
+          try {
+            const [fullResized, thumbResized] = await Promise.all([
+              manipulateAsync(asset.uri, [{ resize: { width: 1024 } }], {
+                compress: 0.72,
+                format: SaveFormat.JPEG,
+                base64: true,
+              }),
+              manipulateAsync(asset.uri, [{ resize: { width: 640 } }], {
+                compress: 0.6,
+                format: SaveFormat.JPEG,
+                base64: true,
+              }),
+            ])
+            if (fullResized.base64) imageMain = fullResized.base64
+            if (thumbResized.base64) imageSmall = thumbResized.base64
+          } catch {
+            // Fall back to original asset.base64 if manipulator fails on unsupported URI
+          }
+        }
         const res = await callAnalyzeMeal({
-          image: asset.base64,
+          image: imageMain,
+          imageSmall,
           mime: 'image/jpeg',
           text: note || undefined,
           mealType: currentSlot === 'snacks' ? 'snack' : currentSlot,
@@ -373,6 +407,7 @@ export function AskScreen() {
             ? `Rough estimate for ${dishList}: about ${total} calories, with ${p} grams of protein.`
             : 'I could not spot any food in that photo.'
 
+          haptics.confirm()
           appendMessage({
             id: `a-img-${Date.now()}`,
             role: 'assistant',
@@ -414,7 +449,7 @@ export function AskScreen() {
       })
       speakOut('Photo attached. Tell me or type what food is on your plate for an instant calorie estimate.')
     },
-    [input, session, previewMode, currentSlot, appendMessage, runCalorieEstimateFromText, speakOut],
+    [session, previewMode, currentSlot, appendMessage, runCalorieEstimateFromText, speakOut],
   )
 
   useEffect(() => {
@@ -481,7 +516,7 @@ export function AskScreen() {
 
   return (
     <SafeAreaView edges={['bottom']} style={[styles.root, { backgroundColor: palette.background }]}>
-      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} keyboardVerticalOffset={84}>
+      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={84}>
         {/* Status & Narration Bar */}
         <View style={[styles.topStrip, { backgroundColor: palette.card, borderBottomColor: palette.border }]}>
           <Pressable
@@ -513,7 +548,7 @@ export function AskScreen() {
             </Pressable>
           ) : (
             <Text style={[TYPE_SCALE.data, { color: palette.muted }]}>
-              {previewMode ? 'Sample Ledger Mode' : `Safe ${nairaForSpeech(ctx.position?.safeToSpend)}`}
+              {previewMode ? 'Demo Mode' : `Safe ${nairaForSpeech(ctx.position?.safeToSpend)}`}
             </Text>
           )}
         </View>
@@ -540,6 +575,7 @@ export function AskScreen() {
           ref={listRef}
           data={messages}
           keyExtractor={(m) => m.id}
+          onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
           contentContainerStyle={styles.thread}
           renderItem={({ item }) => {
             const isUser = item.role === 'user'
@@ -698,16 +734,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    minHeight: 40,
-    paddingHorizontal: 10,
+    minHeight: 44,
+    paddingHorizontal: 12,
     borderWidth: 1,
     borderRadius: RADIUS.control,
   },
-  chipBar: { maxHeight: 56, borderBottomWidth: 1 },
+  chipBar: { maxHeight: 60, borderBottomWidth: 1 },
   chipContent: { paddingHorizontal: SPACING.gutter, paddingVertical: 8, gap: 8, alignItems: 'center' },
   chip: {
-    minHeight: 40,
-    paddingHorizontal: 12,
+    minHeight: 44,
+    paddingHorizontal: 14,
     borderWidth: 1,
     borderRadius: RADIUS.full,
     justifyContent: 'center',
@@ -722,7 +758,7 @@ const styles = StyleSheet.create({
   userBubble: { marginLeft: 32 },
   assistantBubble: { marginRight: 16 },
   bubbleHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  replayBtn: { minWidth: 40, minHeight: 32, alignItems: 'flex-end', justifyContent: 'center' },
+  replayBtn: { minWidth: 44, minHeight: 44, alignItems: 'flex-end', justifyContent: 'center' },
   mealThumb: { width: '100%', height: 170, borderRadius: RADIUS.control },
   figureBox: { borderTopWidth: 1, paddingTop: 8, gap: 6 },
   figureRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },

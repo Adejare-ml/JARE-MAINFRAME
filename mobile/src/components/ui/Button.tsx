@@ -1,6 +1,7 @@
 import React from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, Text, type ViewStyle } from 'react-native'
 import { useTheme } from '../../theme/ThemeContext'
+import { haptics } from '../../lib/haptics'
 import { RADIUS, SPACING, TYPE_SCALE } from '../../theme/tokens'
 
 export function Button({
@@ -40,7 +41,10 @@ export function Button({
 
   return (
     <Pressable
-      onPress={onPress}
+      onPress={() => {
+        haptics.tick()
+        onPress()
+      }}
       disabled={disabled || loading}
       accessibilityRole="button"
       accessibilityLabel={title}
@@ -50,9 +54,9 @@ export function Button({
           backgroundColor: bg,
           borderColor,
           borderWidth: variant === 'secondary' ? 1 : 0,
-          minHeight: size === 'sm' ? SPACING.targetSize : SPACING.targetSize,
-          opacity: disabled ? 0.45 : pressed ? 0.85 : 1,
-          transform: [{ scale: pressed ? 0.98 : 1 }],
+          minHeight: SPACING.targetSize,
+          opacity: disabled ? 0.45 : pressed ? 0.88 : 1,
+          transform: [{ scale: pressed ? 0.97 : 1 }],
         },
         style,
       ]}

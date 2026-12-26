@@ -1,11 +1,11 @@
 import React, { useMemo, useState } from 'react'
 import { ScrollView, StyleSheet, Text, View } from 'react-native'
 import { monthPosition } from '@jare/core/position.js'
-import { excludeRefunded } from '@jare/core/refunds.js'
 import { addMonthsClamped } from '@jare/core/dayMath.js'
+import { formatNairaWhole } from '@jare/core/formatters.js'
 import { useApp } from '../context/AppContext'
 import { useTheme } from '../theme/ThemeContext'
-import { SPACING, TYPE_SCALE } from '../theme/tokens'
+import { RADIUS, SPACING, TYPE_SCALE } from '../theme/tokens'
 import { Panel } from '../components/ui/Panel'
 import { Readout } from '../components/ui/Readout'
 import { ListRow } from '../components/ui/ListRow'
@@ -15,7 +15,7 @@ import { Button } from '../components/ui/Button'
 export function BudgetScreen() {
   const { palette } = useTheme()
   const { data, today, netWorthSummary } = useApp()
-  const [monthAnchor, setMonthAnchor] = useState(today.slice(0, 7) + '-01')
+  const [monthAnchor, setMonthAnchor] = useState(`${today.slice(0, 7)}-01`)
 
   const pos = useMemo(
     () =>
@@ -25,28 +25,26 @@ export function BudgetScreen() {
         goals: data.goals,
         budgetTarget: data.budgetTarget,
         today,
-        month: monthAnchor.slice(0, 7),
+        month: monthAnchor,
       }),
     [data.wallets, data.transactions, data.goals, data.budgetTarget, today, monthAnchor],
   )
 
-  const categoryTotals = useMemo(() => {
-    const { rows: cleanRows } = excludeRefunded(
-      data.transactions.filter(
-        (t) => t.type === 'debit' && !t.voided && String(t.transaction_date || '').startsWith(monthAnchor.slice(0, 7)),
-      ),
-    )
-    const map = new Map<string, number>()
-    for (const r of cleanRows as Array<{ category?: string; amount?: number }>) {
-      const cat = r.category || 'Uncategorized'
-      map.set(cat, (map.get(cat) || 0) + Number(r.amount || 0))
-    }
-    return [...map.entries()].sort((a, b) => b[1] - a[1])
-  }, [data.transactions, monthAnchor])
+  const categoryTotals = useMemo(
+    () =>
+      ([...(pos.byCategory || [])] as Array<{ category: string; total: number }>)
+        .map((c) => [c.category || 'Uncategorized', Number(c.total || 0)] as [string, number])
+        .sort((a, b) => b[1] - a[1]),
+    [pos.byCategory],
+  )
 
   const shiftMonth = (delta: number) => {
     setMonthAnchor((prev) => addMonthsClamped(prev, delta, 1) || prev)
   }
+
+  const target = Number(pos.budgetTarget || 0)
+  const pct = target > 0 ? Math.min(100, Math.round((Number(pos.spent || 0) / target) * 100)) : 0
+  const fillColor = pct >= 95 ? palette.danger : pct >= 75 ? palette.warn : palette.accent
 
   return (
     <ScrollView style={[styles.root, { backgroundColor: palette.background }]} contentContainerStyle={styles.content}>
@@ -63,9 +61,24 @@ export function BudgetScreen() {
         <Readout
           value={(pos.income ?? 0) - (pos.spent ?? 0)}
           size="display"
-          tone={((pos.income ?? 0) - (pos.spent ?? 0)) >= 0 ? 'accent' : 'danger'}
+          tone={(pos.income ?? 0) - (pos.spent ?? 0) >= 0 ? 'accent' : 'danger'}
           sub="Net cash flow after excluding matched refunds & internal transfers"
         />
+
+        {target > 0 ? (
+          <View style={styles.burnWrap}>
+            <View style={styles.burnHead}>
+              <Text style={[styles.label, { color: palette.muted }]}>Monthly Budget Pace</Text>
+              <Text style={[styles.burnMeta, { color: palette.foreground }]}>
+                {formatNairaWhole(pos.spent ?? 0)} / {formatNairaWhole(target)} ({pct}%)
+              </Text>
+            </View>
+            <View style={[styles.track, { backgroundColor: palette.surface2 }]}>
+              <View style={[styles.fill, { width: `${pct}%`, backgroundColor: fillColor }]} />
+            </View>
+          </View>
+        ) : null}
+
         <View style={styles.grid}>
           <View style={styles.cell}>
             <Text style={[styles.label, { color: palette.muted }]}>Income</Text>
@@ -107,6 +120,11 @@ const styles = StyleSheet.create({
   root: { flex: 1 },
   content: { padding: SPACING.gutter, gap: SPACING.gap, paddingBottom: 110 },
   monthControls: { flexDirection: 'row', gap: 6 },
+  burnWrap: { marginTop: 14, gap: 6 },
+  burnHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  burnMeta: { ...TYPE_SCALE.data, fontVariant: ['tabular-nums'], fontWeight: '600' },
+  track: { height: 8, borderRadius: RADIUS.full, overflow: 'hidden' },
+  fill: { height: '100%', borderRadius: RADIUS.full },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginTop: 14 },
   cell: { width: '47%' },
   label: { ...TYPE_SCALE.label, marginBottom: 4 },

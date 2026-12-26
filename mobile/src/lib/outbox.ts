@@ -42,6 +42,7 @@ export interface OutboxStore {
   markSynced: (id: string) => Promise<void>
   markRetry: (id: string, retryCount: number, nextRetryAt: number, lastError: string, permanent?: boolean) => Promise<void>
   pruneSynced: (olderThanMs: number) => Promise<number>
+  resetStaleInflight?: () => Promise<number>
 }
 
 export function createUuid(): string {
@@ -108,6 +109,16 @@ export function createMemoryOutboxStore(): OutboxStore {
       }
       return removed
     },
+    async resetStaleInflight() {
+      let reset = 0
+      for (const row of rows.values()) {
+        if (row.status === 'inflight') {
+          row.status = 'pending'
+          reset += 1
+        }
+      }
+      return reset
+    },
   }
 }
 
@@ -115,11 +126,19 @@ export class OutboxManager {
   private store: OutboxStore
   private now: () => number
   private maxRetries: number
+  private flushPromise: Promise<{ processed: number; synced: number; retried: number; permanentFailures: number }> | null = null
 
   constructor(store: OutboxStore, { now = () => Date.now(), maxRetries = 8 } = {}) {
     this.store = store
     this.now = now
     this.maxRetries = maxRetries
+  }
+
+  async recoverInflight(): Promise<number> {
+    if (typeof this.store.resetStaleInflight === 'function') {
+      return this.store.resetStaleInflight()
+    }
+    return 0
   }
 
   async enqueue(
@@ -149,6 +168,16 @@ export class OutboxManager {
   }
 
   async flush(
+    executor: (row: OutboxRow, payload: Record<string, unknown>) => Promise<{ ok: boolean; permanent?: boolean; error?: string }>,
+  ): Promise<{ processed: number; synced: number; retried: number; permanentFailures: number }> {
+    if (this.flushPromise) return this.flushPromise
+    this.flushPromise = this.runFlush(executor).finally(() => {
+      this.flushPromise = null
+    })
+    return this.flushPromise
+  }
+
+  private async runFlush(
     executor: (row: OutboxRow, payload: Record<string, unknown>) => Promise<{ ok: boolean; permanent?: boolean; error?: string }>,
   ): Promise<{ processed: number; synced: number; retried: number; permanentFailures: number }> {
     const pending = await this.store.listPending(this.now())

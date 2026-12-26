@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react'
-import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { FlatList, StyleSheet, Text, TextInput, View } from 'react-native'
 import { needsReview } from '@jare/core/queries.js'
 import { useApp, type Transaction } from '../context/AppContext'
 import { useTheme } from '../theme/ThemeContext'
@@ -42,8 +42,8 @@ export function LedgerScreen() {
     })
   }, [data.transactions, filter, search, monthPrefix])
 
-  return (
-    <ScrollView style={[styles.root, { backgroundColor: palette.background }]} contentContainerStyle={styles.content}>
+  const header = (
+    <View style={styles.headerBlock}>
       <View style={styles.topRow}>
         <TextInput
           value={search}
@@ -115,10 +115,36 @@ export function LedgerScreen() {
         </Panel>
       ) : null}
 
-      <Panel label="Transactions" meta={`${filtered.length} row(s)`} flush>
-        {filtered.slice(0, 80).map((tx, idx) => (
+      <View style={styles.sectionHeader}>
+        <Text style={[TYPE_SCALE.label, { color: palette.muted }]}>TRANSACTIONS</Text>
+        <Text style={[TYPE_SCALE.data, { color: palette.muted }]}>{filtered.length} row(s)</Text>
+      </View>
+    </View>
+  )
+
+  return (
+    <FlatList
+      style={[styles.root, { backgroundColor: palette.background }]}
+      contentContainerStyle={styles.content}
+      data={filtered}
+      keyExtractor={(tx) => tx.id}
+      keyboardShouldPersistTaps="handled"
+      ListHeaderComponent={header}
+      ListEmptyComponent={
+        <View style={[styles.cardWrap, { backgroundColor: palette.card, borderColor: palette.border }]}>
+          <Text style={[styles.empty, { color: palette.muted }]}>No transactions match this filter.</Text>
+        </View>
+      }
+      renderItem={({ item: tx, index }) => (
+        <View
+          style={[
+            styles.rowBox,
+            { backgroundColor: palette.card, borderColor: palette.border },
+            index === 0 && styles.firstRow,
+            index === filtered.length - 1 && styles.lastRow,
+          ]}
+        >
           <ListRow
-            key={tx.id}
             title={tx.recipient || tx.description || tx.category}
             subtitle={tx.category}
             meta={`${tx.transaction_date}${tx.source ? ` · ${tx.source}` : ''}`}
@@ -132,23 +158,22 @@ export function LedgerScreen() {
               </View>
             }
             onPress={() => setSelected(tx)}
-            last={idx === Math.min(filtered.length, 80) - 1}
+            last={index === filtered.length - 1}
           />
-        ))}
-        {filtered.length === 0 ? (
-          <Text style={[styles.empty, { color: palette.muted }]}>No transactions match this filter.</Text>
-        ) : null}
-      </Panel>
-    </ScrollView>
+        </View>
+      )}
+    />
   )
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  content: { padding: SPACING.gutter, gap: SPACING.gap, paddingBottom: 110 },
+  content: { padding: SPACING.gutter, paddingBottom: 110 },
+  headerBlock: { gap: SPACING.gap, marginBottom: 8 },
   topRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   search: {
     flex: 1,
+    minHeight: SPACING.targetSize,
     ...TYPE_SCALE.body,
     borderWidth: 1,
     borderRadius: RADIUS.control,
@@ -158,6 +183,11 @@ const styles = StyleSheet.create({
   selectedBody: { gap: 10 },
   selTitle: { ...TYPE_SCALE.heading },
   actions: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
+  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 },
+  cardWrap: { borderWidth: 1, borderRadius: RADIUS.panel },
+  rowBox: { borderLeftWidth: 1, borderRightWidth: 1 },
+  firstRow: { borderTopWidth: 1, borderTopLeftRadius: RADIUS.panel, borderTopRightRadius: RADIUS.panel },
+  lastRow: { borderBottomWidth: 1, borderBottomLeftRadius: RADIUS.panel, borderBottomRightRadius: RADIUS.panel },
   trailCol: { alignItems: 'flex-end', gap: 3 },
   empty: { ...TYPE_SCALE.bodySm, padding: SPACING.panelPad },
 })

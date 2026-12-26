@@ -1,11 +1,13 @@
 import React, { useState } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { NavigationContainer } from '@react-navigation/native'
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs'
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
 import { Ionicons } from '@expo/vector-icons'
 import { useApp } from '../context/AppContext'
 import { useTheme } from '../theme/ThemeContext'
+import { haptics } from '../lib/haptics'
 import { RADIUS, TYPE_SCALE } from '../theme/tokens'
 import { LoginScreen } from '../screens/LoginScreen'
 import { DailyHQScreen } from '../screens/DailyHQScreen'
@@ -26,7 +28,7 @@ import { StatusDot } from '../components/ui/StatusDot'
 const Tab = createBottomTabNavigator()
 const Stack = createNativeStackNavigator()
 
-function HeaderRight({ onOpenAsk, onOpenSettings }: { onOpenAsk: () => void; onOpenSettings: () => void }) {
+function HeaderRight({ onOpenSettings }: { onOpenSettings: () => void }) {
   const { palette, zenMode, toggleZenMode } = useTheme()
   const { offline, pendingCount, previewMode } = useApp()
 
@@ -36,13 +38,26 @@ function HeaderRight({ onOpenAsk, onOpenSettings }: { onOpenAsk: () => void; onO
         status={offline ? 'offline' : pendingCount > 0 ? 'attention' : 'ok'}
         label={previewMode ? 'Demo' : offline ? 'Offline' : pendingCount > 0 ? `${pendingCount}` : 'Live'}
       />
-      <Pressable onPress={onOpenAsk} style={styles.headerBtn} accessibilityRole="button" accessibilityLabel="Open Voice and Meal Assistant">
-        <Ionicons name="mic-outline" size={20} color={palette.accent} />
-      </Pressable>
-      <Pressable onPress={toggleZenMode} style={styles.headerBtn} accessibilityRole="button" accessibilityLabel="Toggle Zen Mode">
+      <Pressable
+        onPress={() => {
+          haptics.tick()
+          toggleZenMode()
+        }}
+        style={({ pressed }) => [styles.headerBtn, pressed && { transform: [{ scale: 0.94 }] }]}
+        accessibilityRole="button"
+        accessibilityLabel="Toggle Privacy Mask"
+      >
         <Ionicons name={zenMode ? 'eye-off-outline' : 'eye-outline'} size={20} color={palette.foreground} />
       </Pressable>
-      <Pressable onPress={onOpenSettings} style={styles.headerBtn} accessibilityRole="button" accessibilityLabel="Open Settings">
+      <Pressable
+        onPress={() => {
+          haptics.tick()
+          onOpenSettings()
+        }}
+        style={({ pressed }) => [styles.headerBtn, pressed && { transform: [{ scale: 0.94 }] }]}
+        accessibilityRole="button"
+        accessibilityLabel="Open Settings"
+      >
         <Ionicons name="settings-outline" size={20} color={palette.foreground} />
       </Pressable>
     </View>
@@ -52,9 +67,10 @@ function HeaderRight({ onOpenAsk, onOpenSettings }: { onOpenAsk: () => void; onO
 function MainTabs({ navigation }: { navigation: any }) {
   const { palette } = useTheme()
   const { openQuickLog } = useApp()
+  const insets = useSafeAreaInsets()
   const [moreVisible, setMoreVisible] = useState(false)
 
-  const navigateMore = (route: MoreRoute | string) => {
+  const navigateRoute = (route: MoreRoute | string) => {
     navigation.navigate(route)
   }
 
@@ -62,20 +78,16 @@ function MainTabs({ navigation }: { navigation: any }) {
     <View style={{ flex: 1, backgroundColor: palette.background }}>
       <Tab.Navigator
         screenOptions={{
+          animation: 'none',
           headerStyle: { backgroundColor: palette.card },
           headerTintColor: palette.foreground,
           headerShadowVisible: false,
-          headerRight: () => (
-            <HeaderRight
-              onOpenAsk={() => navigation.navigate('Ask')}
-              onOpenSettings={() => navigation.navigate('Settings')}
-            />
-          ),
+          headerRight: () => <HeaderRight onOpenSettings={() => navigation.navigate('Settings')} />,
           tabBarStyle: {
             backgroundColor: palette.card,
             borderTopColor: palette.border,
-            height: 60,
-            paddingBottom: 6,
+            height: 60 + insets.bottom,
+            paddingBottom: Math.max(8, insets.bottom),
           },
           tabBarActiveTintColor: palette.accent,
           tabBarInactiveTintColor: palette.muted,
@@ -89,7 +101,7 @@ function MainTabs({ navigation }: { navigation: any }) {
             tabBarIcon: ({ color, size }) => <Ionicons name="home-outline" size={size} color={color} />,
           }}
         >
-          {() => <DailyHQScreen onNavigateMore={navigateMore} />}
+          {() => <DailyHQScreen onNavigateMore={navigateRoute} />}
         </Tab.Screen>
         <Tab.Screen
           name="Budget"
@@ -108,11 +120,12 @@ function MainTabs({ navigation }: { navigation: any }) {
           }}
         />
         <Tab.Screen
-          name="Goals"
-          component={GoalsScreen}
+          name="Ask"
+          component={AskScreen}
           options={{
-            title: 'Goals',
-            tabBarIcon: ({ color, size }) => <Ionicons name="flag-outline" size={size} color={color} />,
+            title: 'Assistant',
+            tabBarLabel: 'Assistant',
+            tabBarIcon: ({ color, size }) => <Ionicons name="mic-outline" size={size} color={color} />,
           }}
         />
         <Tab.Screen
@@ -139,6 +152,7 @@ function MainTabs({ navigation }: { navigation: any }) {
         style={({ pressed }) => [
           styles.fab,
           {
+            bottom: 76 + insets.bottom,
             backgroundColor: palette.accent,
             transform: [{ scale: pressed ? 0.96 : 1 }],
           },
@@ -147,7 +161,7 @@ function MainTabs({ navigation }: { navigation: any }) {
         <Ionicons name="add" size={26} color={palette.onAccent} />
       </Pressable>
 
-      <MoreSheet visible={moreVisible} onClose={() => setMoreVisible(false)} onSelect={navigateMore} />
+      <MoreSheet visible={moreVisible} onClose={() => setMoreVisible(false)} onSelect={navigateRoute} />
       <QuickLogSheet />
     </View>
   )
@@ -155,7 +169,7 @@ function MainTabs({ navigation }: { navigation: any }) {
 
 export function AppNavigator() {
   const { palette } = useTheme()
-  const { session, previewMode, authReady, biometricLocked, data } = useApp()
+  const { session, previewMode, authReady, biometricLocked } = useApp()
 
   if (!authReady) {
     return (
@@ -165,7 +179,7 @@ export function AppNavigator() {
     )
   }
 
-  const canEnter = Boolean(session || previewMode || (!biometricLocked && data.wallets.length > 0)) && !biometricLocked
+  const canEnter = Boolean((session || previewMode) && !biometricLocked)
 
   return (
     <NavigationContainer>
@@ -180,11 +194,11 @@ export function AppNavigator() {
         >
           <Stack.Screen name="HomeTabs" component={MainTabs} options={{ headerShown: false }} />
           <Stack.Screen name="Diet" component={DietScreen} options={{ title: 'Diet' }} />
+          <Stack.Screen name="Goals" component={GoalsScreen} options={{ title: 'Goals' }} />
           <Stack.Screen name="Learn" component={LearnScreen} options={{ title: 'Learn' }} />
           <Stack.Screen name="Debts" component={DebtsScreen} options={{ title: 'Debts' }} />
           <Stack.Screen name="Projects" component={ProjectsScreen} options={{ title: 'Projects' }} />
           <Stack.Screen name="Repairs" component={RepairsScreen} options={{ title: 'Repairs' }} />
-          <Stack.Screen name="Ask" component={AskScreen} options={{ title: 'Mainframe Assistant' }} />
           <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Settings' }} />
         </Stack.Navigator>
       ) : (
@@ -196,16 +210,16 @@ export function AppNavigator() {
 
 const styles = StyleSheet.create({
   loading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 2, paddingRight: 8 },
+  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingRight: 8 },
   headerBtn: { minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
   fab: {
     position: 'absolute',
     right: 16,
-    bottom: 76,
-    width: 54,
-    height: 54,
+    width: 56,
+    height: 56,
     borderRadius: RADIUS.full,
     alignItems: 'center',
     justifyContent: 'center',
+    elevation: 4,
   },
 })

@@ -1,6 +1,7 @@
 import React from 'react'
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Pressable, ScrollView, StyleSheet, Text } from 'react-native'
 import { useTheme } from '../../theme/ThemeContext'
+import { haptics } from '../../lib/haptics'
 import { RADIUS, TYPE_SCALE } from '../../theme/tokens'
 
 export function Segmented<T extends string>({
@@ -25,12 +26,16 @@ export function Segmented<T extends string>({
         return (
           <Pressable
             key={opt.value}
-            onPress={() => onChange(opt.value)}
+            onPress={() => {
+              if (!active) haptics.tick()
+              onChange(opt.value)
+            }}
             accessibilityRole="tab"
             accessibilityState={{ selected: active }}
-            style={[
+            style={({ pressed }) => [
               styles.item,
               active && { backgroundColor: palette.card, borderColor: palette.border },
+              pressed && { transform: [{ scale: 0.97 }] },
             ]}
           >
             <Text style={[styles.text, { color: active ? palette.foreground : palette.muted }]}>
@@ -52,8 +57,8 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   item: {
-    paddingHorizontal: 12,
-    minHeight: 36,
+    paddingHorizontal: 14,
+    minHeight: 44,
     borderRadius: RADIUS.chip,
     alignItems: 'center',
     justifyContent: 'center',
