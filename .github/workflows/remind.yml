@@ -102,3 +102,36 @@ jobs:
                 title, body, labels: ['sync-failure'],
               })
             }
+
+      # Auto-close any open failure alert once a real (non-dry-run) run
+      # succeeds so stale sync-failure issues do not linger.
+      - name: Close stale failure issue
+        if: success() && inputs.dry_run != 'true'
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const title = 'Morning reminder is failing'
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`
+            const existing = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'sync-failure',
+              per_page: 100,
+            })
+
+            const open = existing.data.find(i => i.title === title)
+            if (open) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: open.number,
+                body: `Resolved automatically: morning reminder run succeeded (${runUrl}).`,
+              })
+              await github.rest.issues.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: open.number,
+                state: 'closed',
+              })
+            }

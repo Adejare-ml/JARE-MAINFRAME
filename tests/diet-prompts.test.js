@@ -10,12 +10,12 @@ import { buildLibrary } from '../src/lib/diet/library.js'
 
 describe('prompt copies', () => {
   it('promptText.js is exactly what the build script makes from prompts/*.md', () => {
-    const onDisk = readFileSync(new URL('../src/lib/diet/promptText.js', import.meta.url), 'utf8')
+    const onDisk = readFileSync(new URL('../src/lib/diet/promptText.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
     expect(onDisk, 'run: node scripts/build-diet-prompts.mjs').toBe(buildPromptModule())
   })
 
   it('holds each Markdown file word for word', () => {
-    const md = (n) => readFileSync(new URL(`../prompts/${n}.md`, import.meta.url), 'utf8')
+    const md = (n) => readFileSync(new URL(`../prompts/${n}.md`, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
     expect(FOOD_VISION_MD).toBe(md('food-vision'))
     expect(COACH_MD).toBe(md('coach'))
     expect(TEXT_PARSE_MD).toBe(md('text-parse'))

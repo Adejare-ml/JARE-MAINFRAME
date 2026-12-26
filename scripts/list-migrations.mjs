@@ -43,7 +43,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (process.argv.includes('--check')) {
     let committed = ''
     try {
-      committed = readFileSync(OUT, 'utf8')
+      committed = readFileSync(OUT, 'utf8').replace(/\r\n/g, '\n')
     } catch {
       // missing counts as out of date
     }

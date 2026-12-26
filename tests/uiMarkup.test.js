@@ -228,7 +228,7 @@ describe('press feedback', () => {
 
   it('both toast buttons carry press', () => {
     // A toast only renders once one is queued, so this reads the source.
-    const source = readFileSync(new URL('../src/components/ui/ToastContainer.jsx', import.meta.url), 'utf8')
+    const source = readFileSync(new URL('../src/components/ui/ToastContainer.jsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
     const buttons = source.match(/<button[\s\S]*?>\n/g) ?? []
     expect(buttons).toHaveLength(2)
     for (const b of buttons) expect(b).toMatch(/className="press /)

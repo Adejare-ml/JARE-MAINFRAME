@@ -24,7 +24,7 @@ export const PROMPT_FILES = [
   ['text-parse', 'TEXT_PARSE_MD'],
 ]
 
-const literal = (s) => '`' + s.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${') + '`'
+const literal = (s) => '`' + s.replace(/\r\n/g, '\n').replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${') + '`'
 
 export function buildPromptModule(read = (name) => readFileSync(join(ROOT, 'prompts', `${name}.md`), 'utf8')) {
   const head = `/**

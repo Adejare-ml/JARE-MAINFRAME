@@ -239,8 +239,8 @@ describe('projectedCompletion', () => {
       { measured: true, met: false, done: 30000, target: 150000 },
       '2026-08-10',
     )
-    const expected = new Date('2026-08-10T00:00:00')
-    expected.setDate(expected.getDate() + 40)
+    const expected = new Date('2026-08-10T00:00:00Z')
+    expected.setUTCDate(expected.getUTCDate() + 40)
     expect(date).toBe(expected.toISOString().slice(0, 10))
   })
 

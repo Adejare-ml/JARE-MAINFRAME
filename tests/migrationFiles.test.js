@@ -12,7 +12,7 @@ describe('src/lib/migrationFiles.js', () => {
   })
 
   it('is byte-for-byte what scripts/list-migrations.mjs writes (npm run migrations:list)', () => {
-    expect(readFileSync(OUT, 'utf8')).toBe(render(currentList()))
+    expect(readFileSync(OUT, 'utf8').replace(/\r\n/g, '\n')).toBe(render(currentList()))
   })
 
   it('includes the ledger migration itself', () => {

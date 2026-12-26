@@ -51,8 +51,8 @@ describe('detectRecurring is pinned', () => {
   })
 
   it('src/lib/recurring.js is byte-for-byte unchanged', () => {
-    const bytes = readFileSync(new URL('../src/lib/recurring.js', import.meta.url))
-    expect(createHash('sha256').update(bytes).digest('hex')).toBe(
+    const source = readFileSync(new URL('../src/lib/recurring.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+    expect(createHash('sha256').update(source, 'utf8').digest('hex')).toBe(
       '76859d0971af31e8056026bb13bee27f23ed3ff0370cca40ebccee454c5b04b9',
     )
   })
