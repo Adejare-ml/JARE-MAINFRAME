@@ -26,20 +26,23 @@ import { StatusDot } from '../components/ui/StatusDot'
 const Tab = createBottomTabNavigator()
 const Stack = createNativeStackNavigator()
 
-function HeaderRight({ onOpenSettings }: { onOpenSettings: () => void }) {
+function HeaderRight({ onOpenAsk, onOpenSettings }: { onOpenAsk: () => void; onOpenSettings: () => void }) {
   const { palette, zenMode, toggleZenMode } = useTheme()
-  const { offline, pendingCount } = useApp()
+  const { offline, pendingCount, previewMode } = useApp()
 
   return (
     <View style={styles.headerRight}>
       <StatusDot
         status={offline ? 'offline' : pendingCount > 0 ? 'attention' : 'ok'}
-        label={offline ? 'Offline' : pendingCount > 0 ? `${pendingCount}` : 'Live'}
+        label={previewMode ? 'Demo' : offline ? 'Offline' : pendingCount > 0 ? `${pendingCount}` : 'Live'}
       />
-      <Pressable onPress={toggleZenMode} style={styles.headerBtn} accessibilityLabel="Toggle Zen Mode">
+      <Pressable onPress={onOpenAsk} style={styles.headerBtn} accessibilityRole="button" accessibilityLabel="Open Voice and Meal Assistant">
+        <Ionicons name="mic-outline" size={20} color={palette.accent} />
+      </Pressable>
+      <Pressable onPress={toggleZenMode} style={styles.headerBtn} accessibilityRole="button" accessibilityLabel="Toggle Zen Mode">
         <Ionicons name={zenMode ? 'eye-off-outline' : 'eye-outline'} size={20} color={palette.foreground} />
       </Pressable>
-      <Pressable onPress={onOpenSettings} style={styles.headerBtn} accessibilityLabel="Open Settings">
+      <Pressable onPress={onOpenSettings} style={styles.headerBtn} accessibilityRole="button" accessibilityLabel="Open Settings">
         <Ionicons name="settings-outline" size={20} color={palette.foreground} />
       </Pressable>
     </View>
@@ -62,7 +65,12 @@ function MainTabs({ navigation }: { navigation: any }) {
           headerStyle: { backgroundColor: palette.card },
           headerTintColor: palette.foreground,
           headerShadowVisible: false,
-          headerRight: () => <HeaderRight onOpenSettings={() => navigation.navigate('Settings')} />,
+          headerRight: () => (
+            <HeaderRight
+              onOpenAsk={() => navigation.navigate('Ask')}
+              onOpenSettings={() => navigation.navigate('Settings')}
+            />
+          ),
           tabBarStyle: {
             backgroundColor: palette.card,
             borderTopColor: palette.border,
@@ -147,7 +155,7 @@ function MainTabs({ navigation }: { navigation: any }) {
 
 export function AppNavigator() {
   const { palette } = useTheme()
-  const { session, authReady, biometricLocked, data } = useApp()
+  const { session, previewMode, authReady, biometricLocked, data } = useApp()
 
   if (!authReady) {
     return (
@@ -157,7 +165,7 @@ export function AppNavigator() {
     )
   }
 
-  const canEnter = Boolean(session || (!biometricLocked && data.wallets.length > 0)) && !biometricLocked
+  const canEnter = Boolean(session || previewMode || (!biometricLocked && data.wallets.length > 0)) && !biometricLocked
 
   return (
     <NavigationContainer>
@@ -176,7 +184,7 @@ export function AppNavigator() {
           <Stack.Screen name="Debts" component={DebtsScreen} options={{ title: 'Debts' }} />
           <Stack.Screen name="Projects" component={ProjectsScreen} options={{ title: 'Projects' }} />
           <Stack.Screen name="Repairs" component={RepairsScreen} options={{ title: 'Repairs' }} />
-          <Stack.Screen name="Ask" component={AskScreen} options={{ title: 'Ask' }} />
+          <Stack.Screen name="Ask" component={AskScreen} options={{ title: 'Mainframe Assistant' }} />
           <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Settings' }} />
         </Stack.Navigator>
       ) : (
@@ -188,8 +196,8 @@ export function AppNavigator() {
 
 const styles = StyleSheet.create({
   loading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingRight: 12 },
-  headerBtn: { minWidth: 36, minHeight: 36, alignItems: 'center', justifyContent: 'center' },
+  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 2, paddingRight: 8 },
+  headerBtn: { minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
   fab: {
     position: 'absolute',
     right: 16,

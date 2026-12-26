@@ -10,7 +10,7 @@ import { promptBiometricUnlock } from '../lib/biometrics'
 
 export function LoginScreen() {
   const { palette } = useTheme()
-  const { signIn, biometricLocked, setBiometricLocked, data } = useApp()
+  const { signIn, enterPreviewMode, biometricLocked, setBiometricLocked, data } = useApp()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -80,6 +80,7 @@ export function LoginScreen() {
             />
             {error ? <Text style={[styles.error, { color: palette.danger }]}>{error}</Text> : null}
             <Button title="Sign In" onPress={handleSignIn} loading={busy} />
+            <Button title="Preview Sample Ledger & Chatbot (Offline)" variant="secondary" onPress={enterPreviewMode} />
           </View>
         </Panel>
       </KeyboardAvoidingView>

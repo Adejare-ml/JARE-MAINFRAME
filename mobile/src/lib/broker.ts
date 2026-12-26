@@ -49,6 +49,38 @@ export async function callDietCoach(payload: Record<string, unknown>) {
   return callEdgeFunction('diet-coach', payload, 'POST')
 }
 
+export async function callAnalyzeMeal(payload: {
+  image?: string
+  imageSmall?: string
+  mime?: 'image/jpeg' | 'image/png' | 'image/webp'
+  text?: string
+  hint?: string
+  mealType?: string
+  localTime?: string
+}) {
+  return callEdgeFunction<{
+    analysis?: {
+      is_food: boolean
+      meal_type: string | null
+      items: Array<{
+        name: string
+        grams?: number | null
+        calories: number
+        protein_g?: number | null
+        carbs_g?: number | null
+        fat_g?: number | null
+        confidence?: string
+        note?: string | null
+      }>
+      total_calories: number
+      advice?: string | null
+    }
+    provider?: string
+    model?: string
+    elapsedMs?: number
+  }>('analyze-meal', payload as Record<string, unknown>, 'POST')
+}
+
 export async function callLearn(topic: string) {
   return callEdgeFunction('learn', { topic }, 'POST')
 }

@@ -6,7 +6,8 @@
   "scripts": {
     "start": "expo start --dev-client",
     "android": "expo run:android",
-    "ios": "expo run:ios",
+    "prebuild:android": "expo prebuild --platform android",
+    "apk:release": "cd android && .\\gradlew.bat assembleRelease",
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/*.test.mjs"
   },
@@ -20,9 +21,12 @@
     "expo-camera": "~58.0.15",
     "expo-haptics": "~58.0.8",
     "expo-image-manipulator": "~58.0.16",
+    "expo-image-picker": "~58.0.10",
     "expo-local-authentication": "~58.0.3",
     "expo-notifications": "~58.1.12",
     "expo-secure-store": "~58.0.4",
+    "expo-speech": "~58.0.4",
+    "expo-speech-recognition": "^58.2.0",
     "expo-sqlite": "~58.0.20",
     "expo-status-bar": "~58.0.6",
     "react": "19.3.0",

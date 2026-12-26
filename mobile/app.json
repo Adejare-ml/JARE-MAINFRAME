@@ -6,29 +6,19 @@
     "orientation": "portrait",
     "scheme": "jare",
     "userInterfaceStyle": "automatic",
-    "platforms": ["ios", "android"],
-    "ios": {
-      "supportsTablet": true,
-      "bundleIdentifier": "com.adejare.jaremainframe",
-      "infoPlist": {
-        "NSFaceIDUsageDescription": "Unlock Jare Mainframe and protect your financial ledger and wallet balances.",
-        "NSCameraUsageDescription": "Photograph meals for AI nutrition analysis and calorie tracking.",
-        "NSMicrophoneUsageDescription": "Dictate daily tasks and describe meals hands-free.",
-        "NSSpeechRecognitionUsageDescription": "Convert voice notes into tasks and meal logs.",
-        "NSHealthShareUsageDescription": "Sync daily body weight logs from Apple Health into Diet tracking.",
-        "NSHealthUpdateUsageDescription": "Save logged weights back to Apple Health."
-      }
-    },
+    "platforms": ["android"],
     "android": {
       "package": "com.adejare.jaremainframe",
+      "versionCode": 1,
+      "edgeToEdgeEnabled": true,
       "permissions": [
         "USE_BIOMETRIC",
         "USE_FINGERPRINT",
         "CAMERA",
         "RECORD_AUDIO",
         "POST_NOTIFICATIONS",
-        "health.READ_WEIGHT",
-        "health.WRITE_WEIGHT"
+        "INTERNET",
+        "ACCESS_NETWORK_STATE"
       ]
     },
     "plugins": [
@@ -37,13 +27,26 @@
       [
         "expo-local-authentication",
         {
-          "faceIDPermission": "Allow Jare Mainframe to unlock with Face ID."
+          "faceIDPermission": "Allow Jare Mainframe to unlock with Biometrics."
         }
       ],
       [
         "expo-camera",
         {
-          "cameraPermission": "Allow Jare Mainframe to photograph meals for diet tracking."
+          "cameraPermission": "Allow Jare Mainframe to photograph meals for calorie tracking."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Allow Jare Mainframe to photograph meals for calorie estimation.",
+          "photosPermission": "Allow Jare Mainframe to pick meal photos for calorie estimation."
+        }
+      ],
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Allow Jare Mainframe to listen to your voice questions."
         }
       ],
       [

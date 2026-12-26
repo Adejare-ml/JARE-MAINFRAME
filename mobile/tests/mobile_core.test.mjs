@@ -9,6 +9,7 @@ import { nutritionFor, sumNutrition } from '../../src/lib/diet/nutrition.js'
 import { askContext, runQuery } from '../../src/lib/nlQuery.js'
 import { parseGTBankEmail } from '../../src/lib/parsers/gtbank.js'
 import { parseOpayEmail } from '../../src/lib/parsers/opay.js'
+import { answerMoneyQuestionLocally, estimateCaloriesLocally } from '../src/lib/chatbot.ts'
 
 describe('secureStorage chunked Keychain/Keystore adapter', () => {
   it('chunks payloads >1800 bytes and reassembles cleanly, cleaning up on shrink/remove', async () => {
@@ -110,5 +111,32 @@ describe('@jare/core pure ESM modules work identically in Node/RN context', () =
     assert.equal(gtb.amount, 3500)
     const opay = parseOpayEmail('Your transfer of ₦2,600.00 is successful.\nTransaction No.: 998877\nTransaction Date: Dec 26th, 2026 11:00:00')
     assert.equal(opay.amount, 2600)
+  })
+})
+
+describe('Android chatbot offline money answers & rough calorie estimator', () => {
+  it('answers spending, safe-to-spend, and category queries with speech output', () => {
+    const wallets = [{ id: 'w1', name: 'OPay', type: 'bank', balance: 64500, is_active: true }]
+    const tx = [
+      { id: 't1', wallet_id: 'w1', type: 'credit', amount: 150000, category: 'Salary', transaction_date: '2026-12-20', voided: false },
+      { id: 't2', wallet_id: 'w1', type: 'debit', amount: 28500, category: 'Food', transaction_date: '2026-12-22', voided: false },
+    ]
+    const ctx = askContext({ wallets, transactions: tx, goals: [], debts: [], today: '2026-12-26' })
+    const foodAns = answerMoneyQuestionLocally('How much did I spend on food this month?', { ctx, today: '2026-12-26' })
+    assert.equal(foodAns.matched, true)
+    assert.ok(foodAns.text.includes('₦28,500'))
+    assert.ok(foodAns.spokenText.includes('28,500 naira'))
+
+    const safeAns = answerMoneyQuestionLocally('What is safe to spend?', { ctx, today: '2026-12-26' })
+    assert.equal(safeAns.matched, true)
+    assert.equal(safeAns.fn, 'safeToSpend')
+  })
+
+  it('estimates rough calories and macros for meal descriptions', () => {
+    const est = estimateCaloriesLocally('jollof rice and 2 boiled eggs')
+    assert.equal(est.matched, true)
+    assert.ok(est.total_calories > 550)
+    assert.ok(est.spokenText.includes('Rough estimate'))
+    assert.equal(est.items.length, 2)
   })
 })

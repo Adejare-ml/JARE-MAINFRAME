@@ -105,6 +105,8 @@ const EMPTY_SNAPSHOT: AppDataSnapshot = {
 
 interface AppContextValue {
   session: any | null
+  previewMode: boolean
+  enterPreviewMode: () => void
   authReady: boolean
   biometricLocked: boolean
   setBiometricLocked: (v: boolean) => void
@@ -159,6 +161,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const { setMode } = useTheme()
   const outboxRef = useRef(new OutboxManager(createSqliteOutboxStore()))
   const [session, setSession] = useState<any | null>(null)
+  const [previewMode, setPreviewMode] = useState(false)
   const [authReady, setAuthReady] = useState(false)
   const [biometricEnabled, setBiometricEnabledState] = useState(false)
   const [biometricLocked, setBiometricLocked] = useState(false)
@@ -342,18 +345,65 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     const { data: res, error } = await getSupabase().auth.signInWithPassword({ email: email.trim(), password })
     if (error) return { ok: false, error: error.message }
+    setPreviewMode(false)
     setSession(res.session)
     setBiometricLocked(false)
     return { ok: true }
   }, [])
 
   const signOut = useCallback(async () => {
-    if (isSupabaseConfigured) {
+    if (isSupabaseConfigured && session) {
       await getSupabase().auth.signOut().catch(() => {})
     }
     setSession(null)
+    setPreviewMode(false)
     setBiometricLocked(false)
-  }, [])
+  }, [session])
+
+  const enterPreviewMode = useCallback(() => {
+    const sampleSnapshot: AppDataSnapshot = {
+      wallets: [
+        { id: 'prev-w-gtb', name: 'GTBank', type: 'bank', balance: 385000, is_active: true, source_slug: 'gtbank' },
+        { id: 'prev-w-opay', name: 'OPay', type: 'bank', balance: 64500, is_active: true, source_slug: 'opay' },
+        { id: 'prev-w-cash', name: 'Cash', type: 'cash', balance: 18000, is_active: true, source_slug: 'cash' },
+      ],
+      transactions: [
+        { id: 'prev-t-1', wallet_id: 'prev-w-gtb', type: 'credit', amount: 420000, category: 'Salary', description: 'Monthly payroll', transaction_date: today, voided: false },
+        { id: 'prev-t-2', wallet_id: 'prev-w-opay', type: 'debit', amount: 28500, category: 'Food', description: 'Groceries & lunch', want_or_need: 'need', transaction_date: today, voided: false },
+        { id: 'prev-t-3', wallet_id: 'prev-w-opay', type: 'debit', amount: 14000, category: 'Transport', description: 'Uber & fuel', want_or_need: 'need', transaction_date: today, voided: false },
+        { id: 'prev-t-4', wallet_id: 'prev-w-gtb', type: 'debit', amount: 18500, category: 'Bills', description: 'Fiber internet & power', want_or_need: 'need', transaction_date: today, voided: false },
+      ],
+      goals: [
+        { id: 'prev-g-1', title: 'Emergency Buffer', metric: 'balance', target_amount: 300000, completed: false },
+        { id: 'prev-g-2', title: 'Daily Calories Under 2,200', metric: 'habit', target_amount: 2200, completed: true },
+      ],
+      debts: [
+        { id: 'prev-d-1', name: 'Studio Mic Split', direction: 'i_owe', principal: 90000, amount_paid: 45000, monthly_payment: 22500 },
+        { id: 'prev-d-2', name: 'Travel Reimbursement', direction: 'owed_to_me', principal: 35000, amount_paid: 0 },
+      ],
+      projects: [{ id: 'prev-p-1', title: 'Jare Mainframe Android Launch', status: 'active' }],
+      milestones: [{ id: 'prev-m-1', project_id: 'prev-p-1', title: 'Voice & food camera chatbot ready', completed: true }],
+      repairs: [{ id: 'prev-r-1', title: 'Service inverter battery', status: 'open', estimated_cost: 25000 }],
+      mealLogs: [
+        { id: 'prev-meal-1', eaten_on: today, slot: 'breakfast', label: 'Boiled eggs & wheat bread', kcal: 390, protein_g: 20, carbs_g: 46, fat_g: 13, source: 'text' },
+        { id: 'prev-meal-2', eaten_on: today, slot: 'lunch', label: 'Jollof rice & grilled chicken', kcal: 750, protein_g: 39, carbs_g: 78, fat_g: 30, source: 'photo' },
+      ],
+      savedMeals: [
+        { id: 'prev-sm-1', name: 'Breakfast Eggs & Oats', items: [{ name: 'Boiled eggs & oats', kcal: 345, protein_g: 19, carbs_g: 34, fat_g: 14 }] },
+      ],
+      weightLogs: [{ logged_at: today, weight_kg: 76.4 }],
+      foods: [],
+      dietSettings: { kcal_target: 2200, protein_target_g: 140 },
+      learningTopics: [{ id: 'prev-l-1', title: 'Android Kotlin / Expo Bridges', status: 'active' }],
+      discoveredAccounts: [],
+      syncRuns: [],
+      budgetTarget: DEFAULT_BUDGET_TARGET,
+    }
+    setData(sampleSnapshot)
+    setPreviewMode(true)
+    setOffline(false)
+    setBiometricLocked(false)
+  }, [today])
 
   const queueManualTransaction = useCallback(
     async (input: {
@@ -403,16 +453,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             : w,
         )
         const next = { ...prev, wallets, transactions: [optimisticTx, ...prev.transactions] }
-        cacheSet('snapshot_v1', next)
+        if (!previewMode) cacheSet('snapshot_v1', next)
         return next
       })
 
+      if (previewMode) {
+        haptics.confirm()
+        return
+      }
       await outboxRef.current.enqueue('rpc:log_manual_transaction', payload, { id: clientTxId })
       await reloadOutbox()
       haptics.confirm()
       flushOutbox().catch(() => {})
     },
-    [today, reloadOutbox, flushOutbox],
+    [today, previewMode, reloadOutbox, flushOutbox],
   )
 
   const queueWalletTransfer = useCallback(
@@ -436,15 +490,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           return w
         })
         const next = { ...prev, wallets }
-        cacheSet('snapshot_v1', next)
+        if (!previewMode) cacheSet('snapshot_v1', next)
         return next
       })
+      if (previewMode) {
+        haptics.confirm()
+        return
+      }
       await outboxRef.current.enqueue('rpc:log_wallet_transfer', payload, { id: transferId })
       await reloadOutbox()
       haptics.confirm()
       flushOutbox().catch(() => {})
     },
-    [today, reloadOutbox, flushOutbox],
+    [today, previewMode, reloadOutbox, flushOutbox],
   )
 
   const queueTransactionCorrection = useCallback(
@@ -455,9 +513,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ...prev,
           transactions: prev.transactions.map((t) => (t.id === tx.id ? merged : t)),
         }
-        cacheSet('snapshot_v1', next)
+        if (!previewMode) cacheSet('snapshot_v1', next)
         return next
       })
+      if (previewMode) {
+        if (merged.voided) haptics.warn()
+        else haptics.confirm()
+        return
+      }
       await outboxRef.current.enqueue('rpc:correct_transaction', {
         p_id: tx.id,
         p_type: merged.type,
@@ -483,12 +546,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ...prev,
         goals: prev.goals.map((g) => (g.id === goal.id ? { ...g, completed } : g)),
       }))
+      if (previewMode) {
+        haptics.tick()
+        return
+      }
       await outboxRef.current.enqueue('table:goals_toggle', { id: goal.id, completed })
       await reloadOutbox()
       haptics.tick()
       flushOutbox().catch(() => {})
     },
-    [reloadOutbox, flushOutbox],
+    [previewMode, reloadOutbox, flushOutbox],
   )
 
   const queueMilestoneToggle = useCallback(
@@ -498,12 +565,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ...prev,
         milestones: prev.milestones.map((m) => (m.id === milestone.id ? { ...m, completed } : m)),
       }))
+      if (previewMode) {
+        haptics.tick()
+        return
+      }
       await outboxRef.current.enqueue('table:projects_toggle', { id: milestone.id, completed })
       await reloadOutbox()
       haptics.tick()
       flushOutbox().catch(() => {})
     },
-    [reloadOutbox, flushOutbox],
+    [previewMode, reloadOutbox, flushOutbox],
   )
 
   const queueRepairStatus = useCallback(
@@ -512,23 +583,54 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ...prev,
         repairs: prev.repairs.map((r) => (r.id === repair.id ? { ...r, status: nextStatus } : r)),
       }))
+      if (previewMode) {
+        haptics.confirm()
+        return
+      }
       await outboxRef.current.enqueue('table:repairs_status', { id: repair.id, status: nextStatus })
       await reloadOutbox()
       haptics.confirm()
       flushOutbox().catch(() => {})
     },
-    [reloadOutbox, flushOutbox],
+    [previewMode, reloadOutbox, flushOutbox],
   )
 
   const queueSavedMealLog = useCallback(
     async (savedMeal: any, slot: string) => {
       const clientId = `MEAL-${createUuid()}`
+      const items = Array.isArray(savedMeal.items) ? savedMeal.items : []
+      const sumField = (k: string, alt?: string) =>
+        items.reduce((acc: number, it: any) => acc + (Number(it?.[k] ?? (alt ? it?.[alt] : 0)) || 0), 0)
+      const kcal = Number(savedMeal.kcal ?? sumField('kcal', 'calories')) || 0
+      const protein_g = Number(savedMeal.protein_g ?? sumField('protein_g')) || 0
+      const carbs_g = Number(savedMeal.carbs_g ?? sumField('carbs_g')) || 0
+      const fat_g = Number(savedMeal.fat_g ?? sumField('fat_g')) || 0
+      const optimisticMeal = {
+        id: clientId,
+        eaten_on: today,
+        slot,
+        label: savedMeal.name || 'Logged Meal',
+        kcal,
+        protein_g,
+        carbs_g,
+        fat_g,
+        source: savedMeal.source || 'saved',
+      }
+      setData((prev) => {
+        const next = { ...prev, mealLogs: [optimisticMeal, ...prev.mealLogs] }
+        if (!previewMode) cacheSet('snapshot_v1', next)
+        return next
+      })
+      if (previewMode) {
+        haptics.confirm()
+        return
+      }
       const payload = {
         p_client_id: clientId,
         p_slot: slot,
-        p_source: 'saved',
+        p_source: savedMeal.source || 'saved',
         p_label: savedMeal.name,
-        p_items: savedMeal.items || [],
+        p_items: items,
         p_eaten_on: today,
       }
       await outboxRef.current.enqueue('rpc:log_diet_meal', payload, { id: clientId })
@@ -536,7 +638,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       haptics.confirm()
       flushOutbox().catch(() => {})
     },
-    [today, reloadOutbox, flushOutbox],
+    [today, previewMode, reloadOutbox, flushOutbox],
   )
 
   const queueWeightLog = useCallback(
@@ -550,12 +652,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ...prev,
         weightLogs: [{ logged_at: date, weight_kg: weightKg }, ...prev.weightLogs.filter((w) => w.logged_at !== date)],
       }))
+      if (previewMode) {
+        haptics.confirm()
+        return
+      }
       await outboxRef.current.enqueue('table:weight_logs', payload)
       await reloadOutbox()
       haptics.confirm()
       flushOutbox().catch(() => {})
     },
-    [today, session, reloadOutbox, flushOutbox],
+    [today, previewMode, session, reloadOutbox, flushOutbox],
   )
 
   const queueSmsAlert = useCallback(
@@ -616,6 +722,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     <AppContext.Provider
       value={{
         session,
+        previewMode,
+        enterPreviewMode,
         authReady,
         biometricLocked,
         setBiometricLocked,
